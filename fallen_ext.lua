@@ -22,8 +22,10 @@
                          table in their upvalues
 ------------------------------------------------------------------------------
  flow
-   1. menu inject  - fires a start toast immediately, waits for Fallen
-                     Ultimate's window (getgenv().Library.Window) and adds
+   1. menu inject  - fires a start toast immediately, locates Fallen
+                     Ultimate's window (getgenv().Library, getgenv() key
+                     scan, or getgc heap scan for the Library table when the
+                     global is nil) and adds
                      one tab, "Extended", built with the same Library: same
                      theme, same flag system, same look. Each page is built
                      in its own pcall, so one bad element cannot kill the
@@ -56,7 +58,7 @@
 ==============================================================================
 ]]
 
-local EXT_VERSION = "1.3.0"
+local EXT_VERSION = "1.4.0"
 
 -- ============================================================================
 -- 0. SHIMS + STATE
@@ -2159,23 +2161,108 @@ local function build_menu(lib)
     return true, failures
 end
 
--- Returns Library when Fallen Ultimate's window is ready, else nil + reason.
-local function library_state()
-    local lib = genv.Library
-    if lib == nil then
-        local lu = genv.FallenUltimate
-        if type(lu) == "table" and type(lu.Library) == "table" then lib = lu.Library end
-    end
-    if type(lib) ~= "table" then return nil, "getgenv().Library is nil (Fallen Ultimate not finished or not run)" end
+-- Finds Fallen Ultimate's Library. v1.3.0 only looked at getgenv().Library and
+-- toasts showed that key is nil in some executors/builds even while the menu is
+-- open, so now fall back to scanning getgenv() values and the GC heap (getgc)
+-- for the Library table itself (Directory "UltimateV3", Flags, Window, AddTab,
+-- AddPage, Unload).
+local last_gc_reason = "getgc not scanned yet"
+
+local function library_validate(lib)
+    if type(lib) ~= "table" then return false, "not a table" end
     local ok_w, window = pcall(function() return lib.Window end)
-    if not ok_w or type(window) ~= "table" then return nil, "Library.Window missing" end
+    if not ok_w or type(window) ~= "table" then return false, "Library.Window missing" end
     local ok_i, items = pcall(function() return window.Items end)
-    if not ok_i or type(items) ~= "table" then return nil, "Library.Window.Items missing" end
+    if not ok_i or type(items) ~= "table" then return false, "Library.Window.Items missing" end
     local ok_t, add_tab = pcall(function() return lib.AddTab end)
-    if not ok_t or type(add_tab) ~= "function" then return nil, "Library.AddTab missing" end
+    if not ok_t or type(add_tab) ~= "function" then return false, "Library.AddTab missing" end
     local ok_p, add_page = pcall(function() return lib.AddPage end)
-    if not ok_p or type(add_page) ~= "function" then return nil, "Library.AddPage missing" end
-    return lib, "ok"
+    if not ok_p or type(add_page) ~= "function" then return false, "Library.AddPage missing" end
+    return true, "ok"
+end
+
+local function raw_looks_like_library(t)
+    if type(t) ~= "table" then return false end
+    local add_tab = rawget(t, "AddTab")
+    local add_page = rawget(t, "AddPage")
+    if type(add_tab) ~= "function" or type(add_page) ~= "function" then
+        return rawget(t, "Directory") == "UltimateV3" and type(rawget(t, "Window")) == "table"
+    end
+    return type(rawget(t, "Flags")) == "table" and type(rawget(t, "Window")) == "table"
+end
+
+local function gc_find_library()
+    if type(getgc) ~= "function" then return nil, "getgc unavailable" end
+    local ok_list, list = pcall(getgc, true)
+    if not ok_list or type(list) ~= "table" then
+        ok_list, list = pcall(getgc)
+    end
+    if not ok_list or type(list) ~= "table" then return nil, "getgc call failed" end
+    local best, best_score, seen, candidates = nil, 0, 0, 0
+    for i = 1, #list do
+        local t = list[i]
+        if type(t) == "table" then
+            seen = seen + 1
+            if raw_looks_like_library(t) then
+                candidates = candidates + 1
+                local score = 0
+                if rawget(t, "Directory") == "UltimateV3" then score = score + 8 end
+                local win = rawget(t, "Window")
+                if type(win) == "table" then
+                    local title = rawget(win, "Title")
+                    if type(title) == "string" and string.find(title, "Ultimate", 1, true) then score = score + 4 end
+                end
+                if type(rawget(t, "CreateWindow")) == "function" then score = score + 2 end
+                if type(rawget(t, "Notify")) == "function" then score = score + 1 end
+                if score > best_score then best, best_score = t, score end
+                if best_score >= 12 then break end
+            end
+        end
+    end
+    if best then
+        return best, "getgc scan: candidate score " .. tostring(best_score) .. " (" .. tostring(candidates) .. " found)"
+    end
+    return nil, "getgc scan: no Library table among " .. tostring(seen) .. " tables"
+end
+
+local function library_env_lookup()
+    local direct = rawget(genv, "Library")
+    if type(direct) == "table" then
+        local ok, why = library_validate(direct)
+        if ok then return direct, "getgenv().Library" end
+    end
+    local lu = rawget(genv, "FallenUltimate")
+    if type(lu) == "table" then
+        local ok_l, inner = pcall(function() return lu.Library end)
+        if ok_l and type(inner) == "table" then
+            local ok, why = library_validate(inner)
+            if ok then return inner, "getgenv().FallenUltimate.Library" end
+        end
+    end
+    local ok_scan, found = pcall(function()
+        for k, v in pairs(genv) do
+            if type(v) == "table" and v ~= direct and raw_looks_like_library(v) then
+                local ok_v, why = library_validate(v)
+                if ok_v then return v, k end
+            end
+        end
+        return nil, nil
+    end)
+    if ok_scan and type(found) == "table" then return found, "getgenv() key scan" end
+    return nil, nil
+end
+
+-- Returns Library when Fallen Ultimate's window is ready, else nil + reason.
+-- allow_gc throttles the getgc heap scan (it walks every table).
+local function discover_library(allow_gc)
+    local lib, src = library_env_lookup()
+    if lib then return lib, src end
+    if allow_gc then
+        local gc_lib, gc_why = gc_find_library()
+        last_gc_reason = tostring(gc_why)
+        if gc_lib then return gc_lib, "getgc scan" end
+    end
+    return nil, "getgenv().Library is nil; " .. tostring(last_gc_reason)
 end
 
 -- ============================================================================
@@ -2249,8 +2336,11 @@ local lib, lib_why = nil, "not checked"
 local lib_start = os.clock()
 local lib_notified = false
 local lib_last_warn = 0
+local last_gc_try = -100
 while true do
-    lib, lib_why = library_state()
+    local allow_gc = (os.clock() - last_gc_try) >= 2
+    if allow_gc then last_gc_try = os.clock() end
+    lib, lib_why = discover_library(allow_gc)
     if lib then break end
     local elapsed = os.clock() - lib_start
     if elapsed >= 180 then break end
@@ -2269,8 +2359,13 @@ if not lib then
     return
 end
 Ext.library = lib
+Ext.library_source = lib_why
 Ext.alive = true
 genv.FallenExtended = Ext
+if lib_why ~= "getgenv().Library" then
+    boot_warn("Library found via " .. tostring(lib_why))
+    notify("Fallen Extended: Library found via " .. tostring(lib_why))
+end
 
 -- Fallen's unload must take us down with it.
 local old_unload = rawget(lib, "Unload")
