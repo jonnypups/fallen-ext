@@ -1,9 +1,8 @@
--- Fallen Extended loader (v1.4.0): mirrors + cache-buster + visible errors.
-local buster = "?v=" .. tostring(os.time())
+-- Fallen Extended loader (v1.4.0): commit-pinned mirrors + visible errors.
 local urls = {
-    "https://raw.githubusercontent.com/jonnypups/fallen-ext/main/fallen_ext.lua" .. buster,
-    "https://raw.githack.com/jonnypups/fallen-ext/main/fallen_ext.lua" .. buster,
+    "https://raw.githubusercontent.com/jonnypups/fallen-ext/e6e5783/fallen_ext.lua",
     "https://cdn.jsdelivr.net/gh/jonnypups/fallen-ext@e6e5783/fallen_ext.lua",
+    "https://raw.githack.com/jonnypups/fallen-ext/e6e5783/fallen_ext.lua",
 }
 
 local function toast(text)
