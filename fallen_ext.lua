@@ -16,12 +16,19 @@
                          player boxes, NPC / boss boxes, world node/loot ESP
 ------------------------------------------------------------------------------
  flow
-   1. boot gate    - stays idle until the player is really inside a Fallen
-                     Survival server: game loaded, character alive, game
-                     module signature present. Lobby / other games = nothing.
-   2. menu inject  - waits for Fallen Ultimate's window (getgenv().Library
-                     .Window) and adds one tab, "Extended", built with the
-                     same Library: same theme, same flag system, same look.
+   1. menu inject  - fires a start toast immediately, waits for Fallen
+                     Ultimate's window (getgenv().Library.Window) and adds
+                     one tab, "Extended", built with the same Library: same
+                     theme, same flag system, same look. Each page is built
+                     in its own pcall, so one bad element cannot kill the
+                     whole tab. Every wait prints its reason to the console
+                     (warn) and toasts once.
+   2. server gate  - features stay off until the player is really inside a
+                     Fallen Survival server: game loaded, character alive,
+                     game Modules folder present with at least 2 of the 5
+                     core modules (ItemClass, VFXModule, ToolInfo, Items,
+                     RaycastUtil). SettingsModule no longer exists in the
+                     live game and is NOT required.
                      No anti-cheat bypass is installed: the old fishy.solutions
                      guard-table bypass from fallen_ultimate.lua (May 2026) is
                      obsolete and Fallen Ultimate already patches that table
@@ -41,7 +48,7 @@
 ==============================================================================
 ]]
 
-local EXT_VERSION = "1.1.1"
+local EXT_VERSION = "1.2.0"
 
 -- ============================================================================
 -- 0. SHIMS + STATE
@@ -99,34 +106,46 @@ local Ext = {
 -- ============================================================================
 -- 1. SERVER GATE
 -- ============================================================================
-local GAME_MODULES = { "ItemClass", "VFXModule", "ToolInfo", "SettingsModule", "RaycastUtil", "Items" }
+-- Live Fallen Survival (Dec 2026) ships Modules with ItemClass, VFXModule,
+-- ToolInfo, Items, RaycastUtil. SettingsModule from the May 2026 script is gone,
+-- and requiring it deadlocked v1.1.x forever before any UI was built.
+local CORE_MODULES = { "ItemClass", "VFXModule", "ToolInfo", "Items", "RaycastUtil" }
 
-local function is_fallen_survival()
+local function fallen_modules_count()
     local ok, res = pcall(function()
         local modules = ReplicatedStorage:FindFirstChild("Modules")
-        if not modules then return false end
-        for i = 1, #GAME_MODULES do
-            if not modules:FindFirstChild(GAME_MODULES[i]) then return false end
+        if not modules then return 0 end
+        local found = 0
+        for i = 1, #CORE_MODULES do
+            if modules:FindFirstChild(CORE_MODULES[i]) then found = found + 1 end
         end
-        return true
+        return found
     end)
-    return ok and res == true
+    if ok and type(res) == "number" then return res end
+    return 0
 end
 
-local function wait_for_server()
-    while true do
-        local ok, ready = pcall(function()
-            local player = Players.LocalPlayer
-            if not player or not game:IsLoaded() then return false end
-            local char = player.Character
-            if not char then return false end
-            if not char:FindFirstChild("HumanoidRootPart") then return false end
-            if not char:FindFirstChildOfClass("Humanoid") then return false end
-            return is_fallen_survival()
-        end)
-        if ok and ready then return true end
-        task_wait(0.25)
-    end
+local function is_fallen_survival()
+    return fallen_modules_count() >= 2
+end
+
+local function server_state()
+    local ok, ready, why = pcall(function()
+        local player = Players.LocalPlayer
+        if not player then return false, "LocalPlayer missing" end
+        if not game:IsLoaded() then return false, "game not loaded yet" end
+        local char = player.Character
+        if not char then return false, "character not spawned" end
+        if not char:FindFirstChild("HumanoidRootPart") then return false, "HumanoidRootPart missing" end
+        if not char:FindFirstChildOfClass("Humanoid") then return false, "Humanoid missing" end
+        local count = fallen_modules_count()
+        if count < 2 then
+            return false, "Fallen modules not ready (" .. tostring(count) .. "/" .. tostring(#CORE_MODULES) .. ")"
+        end
+        return true, "ok"
+    end)
+    if not ok then return false, "gate error: " .. tostring(ready) end
+    return ready == true, why
 end
 
 -- ============================================================================
@@ -1834,9 +1853,25 @@ end
 -- 11. MENU INJECTION  (Fallen Ultimate's Library, new tab "Extended")
 -- ============================================================================
 local function build_menu(lib)
-    local tab = lib.Window:AddTab({ Title = "Extended", Icon = "rbxassetid://101410207355204" })
+    local ok_tab, tab_res = pcall(function()
+        return lib.Window:AddTab({ Title = "Extended", Icon = "rbxassetid://101410207355204" })
+    end)
+    if not ok_tab or type(tab_res) ~= "table" then
+        return false, "AddTab failed: " .. tostring(tab_res)
+    end
+    local tab = tab_res
     Ext.tab = tab
 
+    local failures = {}
+    local function part(name, fn)
+        local ok, err = pcall(fn)
+        if not ok then
+            failures[#failures + 1] = tostring(name) .. ": " .. tostring(err)
+            warn("[FallenExt] menu part '" .. tostring(name) .. "' failed: " .. tostring(err))
+        end
+    end
+
+    part("Visuals", function()
     local visual = tab:AddPage({ Title = "Visuals", Columns = 2 })
 
     local self_section = visual:AddSection({ Title = "Self", Side = 1 })
@@ -1863,6 +1898,9 @@ local function build_menu(lib)
     arrow_section:AddToggle({ Text = "Arrow Blink", Flag = "ExtArrowsBlink", Default = false })
     arrow_section:AddSlider({ Text = "Arrow Max Distance (0 = off)", Flag = "ExtArrowsMaxDistance", Min = 0, Max = 3000, Default = 0, Rounding = 10 })
 
+    end)
+
+    part("Overlay", function()
     local overlay = tab:AddPage({ Title = "Overlay", Columns = 2 })
 
     local players_section = overlay:AddSection({ Title = "Players", Side = 1 })
@@ -1908,6 +1946,9 @@ local function build_menu(lib)
     world_section:AddColorPicker({ Text = "Container Color", Flag = "ExtWorldContainerColor", Default = Color3.fromRGB(240, 200, 90), Transparency = 0 })
     world_section:AddColorPicker({ Text = "Drop Color", Flag = "ExtWorldDropColor", Default = Color3.fromRGB(150, 200, 255), Transparency = 0 })
 
+    end)
+
+    part("Utility", function()
     local utility = tab:AddPage({ Title = "Utility", Columns = 2 })
 
     local cross_section = utility:AddSection({ Title = "Crosshair", Side = 1 })
@@ -1939,23 +1980,29 @@ local function build_menu(lib)
 
     local status_section = utility:AddSection({ Title = "Status", Side = 2 })
     status_section:AddLabel({ Text = "Extended v" .. EXT_VERSION .. " | client-side visuals only" })
+    end)
+
+    Ext.menu_failures = failures
+    return true, failures
 end
 
-local function wait_for_fallen_menu(timeout)
-    local deadline = os.clock() + timeout
-    while true do
-        local lib = genv.Library
-        if type(lib) == "table" then
-            local window = rawget(lib, "Window")
-            if type(window) == "table" and type(window.Items) == "table"
-                and type(rawget(lib, "AddTab")) == "function"
-                and type(rawget(lib, "AddPage")) == "function" then
-                return lib
-            end
-        end
-        if os.clock() >= deadline then return nil end
-        task_wait(0.1)
+-- Returns Library when Fallen Ultimate's window is ready, else nil + reason.
+local function library_state()
+    local lib = genv.Library
+    if lib == nil then
+        local lu = genv.FallenUltimate
+        if type(lu) == "table" and type(lu.Library) == "table" then lib = lu.Library end
     end
+    if type(lib) ~= "table" then return nil, "getgenv().Library is nil (Fallen Ultimate not finished or not run)" end
+    local ok_w, window = pcall(function() return lib.Window end)
+    if not ok_w or type(window) ~= "table" then return nil, "Library.Window missing" end
+    local ok_i, items = pcall(function() return window.Items end)
+    if not ok_i or type(items) ~= "table" then return nil, "Library.Window.Items missing" end
+    local ok_t, add_tab = pcall(function() return lib.AddTab end)
+    if not ok_t or type(add_tab) ~= "function" then return nil, "Library.AddTab missing" end
+    local ok_p, add_page = pcall(function() return lib.AddPage end)
+    if not ok_p or type(add_page) ~= "function" then return nil, "Library.AddPage missing" end
+    return lib, "ok"
 end
 
 -- ============================================================================
@@ -2015,22 +2062,42 @@ end
 -- ============================================================================
 -- 13. BOOT
 -- ============================================================================
-wait_for_server()
-lp = Players.LocalPlayer
-refresh_clan_shared()
+local function boot_warn(msg)
+    Ext.last_error = tostring(msg)
+    warn("[FallenExt] " .. tostring(msg))
+end
 
-local lib = wait_for_fallen_menu(180)
+notify("Fallen Extended v" .. EXT_VERSION .. " starting")
+
+-- 1) Inject the tab as soon as Fallen Ultimate's Library exists. This no longer
+--    waits on the server gate, so the tab appears even while the character is
+--    still spawning, and the console states exactly what is missing if it is not.
+local lib, lib_why = nil, "not checked"
+local lib_start = os.clock()
+local lib_notified = false
+local lib_last_warn = 0
+while true do
+    lib, lib_why = library_state()
+    if lib then break end
+    local elapsed = os.clock() - lib_start
+    if elapsed >= 180 then break end
+    if elapsed - lib_last_warn >= 15 then
+        lib_last_warn = elapsed
+        boot_warn("waiting for Fallen Ultimate menu: " .. tostring(lib_why))
+    end
+    if elapsed >= 8 and not lib_notified then
+        lib_notified = true
+        notify("Fallen Extended: waiting for Fallen Ultimate (" .. tostring(lib_why) .. ")")
+    end
+    task_wait(0.25)
+end
 if not lib then
-    notify("Fallen Ultimate menu not found. Start Fallen Ultimate first, then run this loader inside the server.")
+    notify("Fallen Ultimate menu not found (" .. tostring(lib_why) .. "). Start Fallen Ultimate first, then run this loader inside the server.")
     return
 end
 Ext.library = lib
-
-local ok_menu, menu_err = pcall(build_menu, lib)
-if not ok_menu then
-    notify("Fallen Extended: menu injection failed: " .. tostring(menu_err))
-    return
-end
+Ext.alive = true
+genv.FallenExtended = Ext
 
 -- Fallen's unload must take us down with it.
 local old_unload = rawget(lib, "Unload")
@@ -2041,8 +2108,38 @@ if type(old_unload) == "function" then
     end
 end
 
-Ext.alive = true
-genv.FallenExtended = Ext
+local ok_menu, menu_res = pcall(build_menu, lib)
+if not ok_menu then
+    boot_warn("menu injection failed: " .. tostring(menu_res))
+    notify("Fallen Extended: menu injection failed: " .. tostring(menu_res))
+    cleanup()
+    return
+end
+if type(menu_res) == "table" and #menu_res > 0 then
+    boot_warn("menu built with " .. tostring(#menu_res) .. " failed part(s): " .. tostring(menu_res[1]))
+    notify("Extended tab added with errors: " .. tostring(menu_res[1]))
+else
+    boot_warn("tab 'Extended' injected into Fallen Ultimate")
+    notify("Fallen Extended v" .. EXT_VERSION .. ": tab 'Extended' added to Fallen Ultimate")
+end
+
+-- 2) Features stay off until we are really in a Fallen Survival round.
+local ready, gate_why = server_state()
+local gate_start = os.clock()
+local gate_notified = false
+while not ready do
+    task_wait(0.25)
+    ready, gate_why = server_state()
+    local elapsed = os.clock() - gate_start
+    if not ready and elapsed >= 20 and not gate_notified then
+        gate_notified = true
+        boot_warn("server gate waiting: " .. tostring(gate_why))
+        notify("Fallen Extended: tab ready, waiting for server (" .. tostring(gate_why) .. ")")
+    end
+end
+
+lp = Players.LocalPlayer
+refresh_clan_shared()
 
 install_hit_hook()
 
@@ -2091,14 +2188,17 @@ end)
 
 -- VFXModule may not be require-able on the very first tick; retry quietly.
 task_spawn(function()
-    for i = 1, 30 do
+    for i = 1, 60 do
         if hit_hook.installed or not Ext.alive then break end
         if install_hit_hook() then break end
         task_wait(1)
     end
+    if Ext.alive and not hit_hook.installed then
+        boot_warn("VFXModule hit hook not installed (hit sounds/marker/hit tracers will idle)")
+    end
 end)
 
-notify("Fallen Extended loaded: tab 'Extended' added to Fallen Ultimate")
+notify("Fallen Extended v" .. EXT_VERSION .. " active: tab 'Extended' ready")
 pcall(function()
-    lib:Notify({ Title = "Extended v" .. EXT_VERSION .. " injected", Lifetime = 4 })
+    lib:Notify({ Title = "Extended v" .. EXT_VERSION .. " active", Lifetime = 4 })
 end)
