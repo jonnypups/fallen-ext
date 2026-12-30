@@ -9,7 +9,8 @@
             hookfunction, islclosure, getupvalues
 ------------------------------------------------------------------------------
  sources
-   fallen_ultimate.lua - Library UI, window injection
+   fallen_ultimate.lua - Library UI, window injection (when it is running);
+                         API surface mirrored by the built-in standalone UI
    b51w714.txt         - self chams / self highlight
    s18mkkb.txt         - ESP arrows, crosshair
    7xtntwv.txt         - tracers, hit sounds
@@ -22,15 +23,14 @@
                          table in their upvalues
 ------------------------------------------------------------------------------
  flow
-   1. menu inject  - fires a start toast immediately, locates Fallen
-                     Ultimate's window (getgenv().Library, getgenv() key
-                     scan, or getgc heap scan for the Library table when the
-                     global is nil) and adds
-                     one tab, "Extended", built with the same Library: same
-                     theme, same flag system, same look. Each page is built
-                     in its own pcall, so one bad element cannot kill the
-                     whole tab. Every wait prints its reason to the console
-                     (warn) and toasts once.
+   1. menu inject  - fires a start toast immediately, looks for Fallen
+                     Ultimate's Library (getgenv().Library, getgenv() key
+                     scan, getgc heap scan). If it is running, adds the
+                     "Extended" tab to its window with the same Library/theme.
+                     If Fallen Ultimate is not running at all (probe Dec 2026:
+                     no Library in genv/getgc, no Fallen ScreenGui), builds a
+                     built-in standalone window with the same pages/controls
+                     instead of waiting forever. RightShift/Insert hides it.
    2. server gate  - features stay off until the player is really inside a
                      Fallen Survival server: game loaded, character alive,
                      game Modules folder present with at least 2 of the 5
@@ -58,7 +58,7 @@
 ==============================================================================
 ]]
 
-local EXT_VERSION = "1.4.0"
+local EXT_VERSION = "1.5.0"
 
 -- ============================================================================
 -- 0. SHIMS + STATE
@@ -2025,6 +2025,724 @@ local function uninstall_hit_hook()
 end
 
 -- ============================================================================
+-- 11b. STANDALONE UI (used when Fallen Ultimate itself is not running)
+-- ============================================================================
+-- Probe result (Dec 2026): getgenv().Library nil, no Library table in 9266
+-- getgc tables, no Fallen ScreenGui. Fallen Ultimate is simply not loaded in
+-- the session, and its May 2026 build cannot boot in the current game (waits
+-- for removed SettingsModule / AssetContainer). This small library implements
+-- the same surface build_menu() uses:
+--   lib.Window:AddTab -> tab:AddPage -> page:AddSection -> AddToggle / AddSlider
+--   / AddDropdown / AddColorPicker / AddLabel / AddButton, backed by lib.Flags,
+--   plus Notify / Unload and the ScreenGui under gethui (cleaned by cleanup()).
+local function build_standalone_library()
+    local ACCENT = Color3.fromRGB(166, 147, 243)
+    local BG = Color3.fromRGB(13, 13, 18)
+    local CARD = Color3.fromRGB(23, 23, 32)
+    local STROKE = Color3.fromRGB(42, 42, 58)
+    local TEXT = Color3.fromRGB(234, 234, 240)
+    local MUTED = Color3.fromRGB(148, 148, 166)
+    local PALETTE = {
+        Color3.fromRGB(255, 255, 255), Color3.fromRGB(210, 210, 220), Color3.fromRGB(140, 140, 155), Color3.fromRGB(70, 70, 85),
+        Color3.fromRGB(0, 0, 0), Color3.fromRGB(255, 80, 80), Color3.fromRGB(220, 50, 50), Color3.fromRGB(150, 25, 25),
+        Color3.fromRGB(255, 170, 80), Color3.fromRGB(255, 210, 90), Color3.fromRGB(240, 240, 120), Color3.fromRGB(200, 160, 60),
+        Color3.fromRGB(90, 200, 120), Color3.fromRGB(120, 220, 130), Color3.fromRGB(60, 170, 90), Color3.fromRGB(30, 110, 60),
+        Color3.fromRGB(90, 170, 255), Color3.fromRGB(150, 200, 255), Color3.fromRGB(60, 120, 220), Color3.fromRGB(35, 70, 150),
+        Color3.fromRGB(166, 147, 243), Color3.fromRGB(200, 130, 255), Color3.fromRGB(233, 66, 245), Color3.fromRGB(255, 120, 190),
+        Color3.fromRGB(80, 230, 230), Color3.fromRGB(145, 190, 215), Color3.fromRGB(255, 160, 160), Color3.fromRGB(60, 60, 120),
+        Color3.fromRGB(180, 110, 255), Color3.fromRGB(255, 140, 60), Color3.fromRGB(120, 255, 200), Color3.fromRGB(255, 240, 200),
+    }
+
+    local lib = { Directory = "FallenExtendedStandalone", Flags = {} }
+    local gui = new_overlay(750)
+    gui.Name = "FallenExtendedMenu"
+
+    local conn_n = 0
+    local function keep(conn)
+        conn_n = conn_n + 1
+        Ext.connections["standalone_" .. tostring(conn_n)] = conn
+        return conn
+    end
+
+    local function corner(parent, radius)
+        local c = Instance.new("UICorner")
+        c.CornerRadius = UDim.new(0, radius)
+        c.Parent = parent
+        return c
+    end
+
+    local function stroke(parent, color, thickness)
+        local s = Instance.new("UIStroke")
+        s.Color = color
+        s.Thickness = thickness or 1
+        s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+        s.Parent = parent
+        return s
+    end
+
+    local function make_label(parent, text, size, color, bold)
+        local l = Instance.new("TextLabel")
+        l.BackgroundTransparency = 1
+        l.Text = text
+        l.TextColor3 = color or TEXT
+        l.Font = bold and Enum.Font.SourceSansBold or Enum.Font.SourceSans
+        l.TextSize = size or 13
+        l.TextXAlignment = Enum.TextXAlignment.Left
+        l.TextYAlignment = Enum.TextYAlignment.Center
+        l.Parent = parent
+        return l
+    end
+
+    local viewport = (Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize) or Vector2.new(1280, 720)
+    local win_w = math.min(780, math.max(340, viewport.X - 24))
+    local win_h = math.min(660, math.max(340, viewport.Y - 24))
+
+    local main = Instance.new("Frame")
+    main.Name = "Window"
+    main.Size = UDim2.fromOffset(win_w, win_h)
+    main.Position = UDim2.new(0.5, -win_w / 2, 0.5, -win_h / 2)
+    main.BackgroundColor3 = BG
+    main.BorderSizePixel = 0
+    main.Parent = gui
+    corner(main, 10)
+    stroke(main, STROKE, 1)
+
+    local titlebar = Instance.new("Frame")
+    titlebar.Name = "TitleBar"
+    titlebar.Size = UDim2.new(1, 0, 0, 44)
+    titlebar.BackgroundTransparency = 1
+    titlebar.Active = true
+    titlebar.Parent = main
+
+    local dot = Instance.new("Frame")
+    dot.Size = UDim2.fromOffset(8, 8)
+    dot.Position = UDim2.new(0, 16, 0.5, -4)
+    dot.BackgroundColor3 = ACCENT
+    dot.BorderSizePixel = 0
+    corner(dot, 4)
+    dot.Parent = titlebar
+
+    local title = make_label(titlebar, "Fallen Extended v" .. EXT_VERSION, 15, TEXT, true)
+    title.Position = UDim2.new(0, 32, 0, 0)
+    title.Size = UDim2.new(0.5, 0, 1, 0)
+
+    local hint = make_label(titlebar, "standalone | RightShift hide/show", 12, MUTED, false)
+    hint.AnchorPoint = Vector2.new(1, 0)
+    hint.Position = UDim2.new(1, -46, 0, 0)
+    hint.Size = UDim2.new(0, 240, 1, 0)
+    hint.TextXAlignment = Enum.TextXAlignment.Right
+
+    local hide = Instance.new("TextButton")
+    hide.Size = UDim2.fromOffset(28, 24)
+    hide.AnchorPoint = Vector2.new(1, 0.5)
+    hide.Position = UDim2.new(1, -10, 0.5, 0)
+    hide.BackgroundColor3 = Color3.fromRGB(38, 38, 52)
+    hide.BorderSizePixel = 0
+    hide.Text = "-"
+    hide.TextColor3 = TEXT
+    hide.Font = Enum.Font.SourceSansBold
+    hide.TextSize = 16
+    hide.AutoButtonColor = false
+    corner(hide, 6)
+    hide.Parent = titlebar
+    hide.MouseButton1Click:Connect(function()
+        gui.Enabled = false
+    end)
+
+    local top_line = Instance.new("Frame")
+    top_line.Size = UDim2.new(1, 0, 0, 1)
+    top_line.Position = UDim2.new(0, 0, 0, 44)
+    top_line.BackgroundColor3 = STROKE
+    top_line.BorderSizePixel = 0
+    top_line.Parent = main
+
+    local tabbar = Instance.new("Frame")
+    tabbar.Size = UDim2.new(1, -16, 0, 32)
+    tabbar.Position = UDim2.new(0, 8, 0, 48)
+    tabbar.BackgroundTransparency = 1
+    tabbar.Parent = main
+    local tablayout = Instance.new("UIListLayout")
+    tablayout.FillDirection = Enum.FillDirection.Horizontal
+    tablayout.VerticalAlignment = Enum.VerticalAlignment.Center
+    tablayout.Padding = UDim.new(0, 6)
+    tablayout.SortOrder = Enum.SortOrder.LayoutOrder
+    tablayout.Parent = tabbar
+
+    local pagebar = Instance.new("Frame")
+    pagebar.Size = UDim2.new(1, -16, 0, 28)
+    pagebar.Position = UDim2.new(0, 8, 0, 84)
+    pagebar.BackgroundTransparency = 1
+    pagebar.Parent = main
+    local pagelayout = Instance.new("UIListLayout")
+    pagelayout.FillDirection = Enum.FillDirection.Horizontal
+    pagelayout.VerticalAlignment = Enum.VerticalAlignment.Center
+    pagelayout.Padding = UDim.new(0, 6)
+    pagelayout.SortOrder = Enum.SortOrder.LayoutOrder
+    pagelayout.Parent = pagebar
+
+    local pages_holder = Instance.new("Frame")
+    pages_holder.Size = UDim2.new(1, -14, 1, -122)
+    pages_holder.Position = UDim2.new(0, 7, 0, 116)
+    pages_holder.BackgroundTransparency = 1
+    pages_holder.Parent = main
+
+    -- Dragging the window by its title bar.
+    local dragging, drag_start, start_pos = false, nil, nil
+    keep(titlebar.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            drag_start = input.Position
+            start_pos = main.Position
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    dragging = false
+                end
+            end)
+        end
+    end))
+    keep(UserInputService.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            local delta = input.Position - drag_start
+            main.Position = UDim2.new(start_pos.X.Scale, start_pos.X.Offset + delta.X, start_pos.Y.Scale, start_pos.Y.Offset + delta.Y)
+        end
+    end))
+
+    -- RightShift (or Insert) hides/shows the standalone window.
+    keep(UserInputService.InputBegan:Connect(function(input, game_processed)
+        if game_processed then return end
+        if input.KeyCode == Enum.KeyCode.RightShift or input.KeyCode == Enum.KeyCode.Insert then
+            gui.Enabled = not gui.Enabled
+        end
+    end))
+
+    -- ------------------------------------------------------------------
+    -- Page methods: pages own two scrolling columns, sections live in them.
+    -- ------------------------------------------------------------------
+    local page_methods = {}
+
+    function page_methods:AddSection(sdata)
+        sdata = sdata or {}
+        local side = (sdata.Side == 2) and 2 or 1
+        local column = self._columns[side]
+        self._section_count[side] = self._section_count[side] + 1
+
+        local section = Instance.new("Frame")
+        section.Name = tostring(sdata.Title or "Section")
+        section.Size = UDim2.new(1, -10, 0, 0)
+        section.AutomaticSize = Enum.AutomaticSize.Y
+        section.BackgroundColor3 = CARD
+        section.BorderSizePixel = 0
+        section.LayoutOrder = self._section_count[side]
+        corner(section, 8)
+        stroke(section, STROKE, 1)
+        section.Parent = column
+
+        local pad = Instance.new("UIPadding")
+        pad.PaddingTop = UDim.new(0, 8)
+        pad.PaddingBottom = UDim.new(0, 8)
+        pad.PaddingLeft = UDim.new(0, 10)
+        pad.PaddingRight = UDim.new(0, 10)
+        pad.Parent = section
+
+        local layout = Instance.new("UIListLayout")
+        layout.FillDirection = Enum.FillDirection.Vertical
+        layout.SortOrder = Enum.SortOrder.LayoutOrder
+        layout.Padding = UDim.new(0, 5)
+        layout.Parent = section
+
+        local header = make_label(section, tostring(sdata.Title or "Section"), 13, ACCENT, true)
+        header.Size = UDim2.new(1, 0, 0, 20)
+        header.LayoutOrder = 0
+
+        local order = 0
+        local function next_row(height)
+            order = order + 1
+            local r = Instance.new("Frame")
+            r.Size = UDim2.new(1, 0, 0, height)
+            r.BackgroundTransparency = 1
+            r.Active = true
+            r.LayoutOrder = order
+            r.Parent = section
+            return r
+        end
+
+        local sec = {}
+
+        function sec:AddToggle(data)
+            data = data or {}
+            local row = next_row(28)
+            local text = make_label(row, tostring(data.Text or "Toggle"), 13, TEXT, false)
+            text.Size = UDim2.new(1, -48, 1, 0)
+            text.Position = UDim2.new(0, 0, 0, 0)
+
+            local sw = Instance.new("Frame")
+            sw.Size = UDim2.fromOffset(36, 20)
+            sw.AnchorPoint = Vector2.new(1, 0.5)
+            sw.Position = UDim2.new(1, 0, 0.5, 0)
+            sw.BorderSizePixel = 0
+            corner(sw, 10)
+            sw.Parent = row
+
+            local knob = Instance.new("Frame")
+            knob.Size = UDim2.fromOffset(16, 16)
+            knob.AnchorPoint = Vector2.new(0, 0.5)
+            knob.BorderSizePixel = 0
+            knob.BackgroundColor3 = Color3.fromRGB(240, 240, 246)
+            corner(knob, 8)
+            knob.Parent = sw
+
+            local value = data.Default and true or false
+            local function render()
+                sw.BackgroundColor3 = value and ACCENT or Color3.fromRGB(50, 50, 68)
+                knob.Position = UDim2.new(0, value and 18 or 2, 0.5, 0)
+            end
+            local function set_value(v)
+                value = v and true or false
+                if data.Flag then lib.Flags[data.Flag] = value end
+                render()
+            end
+            if data.Flag then lib.Flags[data.Flag] = value end
+            render()
+            row.InputBegan:Connect(function(input)
+                if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                    set_value(not value)
+                end
+            end)
+            return { Set = set_value, Get = function() return value end, Instance = row }
+        end
+
+        function sec:AddSlider(data)
+            data = data or {}
+            local min_v = tonumber(data.Min) or 0
+            local max_v = tonumber(data.Max) or 1
+            if max_v <= min_v then max_v = min_v + 1 end
+            local rounding = tonumber(data.Rounding) or 0
+            local row = next_row(42)
+            local text = make_label(row, tostring(data.Text or "Slider"), 13, TEXT, false)
+            text.Size = UDim2.new(1, -70, 0, 18)
+            text.Position = UDim2.new(0, 0, 0, 0)
+
+            local val_lbl = make_label(row, "", 12, ACCENT, true)
+            val_lbl.Size = UDim2.new(0, 66, 0, 18)
+            val_lbl.Position = UDim2.new(1, -66, 0, 0)
+            val_lbl.TextXAlignment = Enum.TextXAlignment.Right
+
+            local track = Instance.new("Frame")
+            track.Size = UDim2.new(1, 0, 0, 10)
+            track.Position = UDim2.new(0, 0, 0, 24)
+            track.BackgroundColor3 = Color3.fromRGB(44, 44, 62)
+            track.BorderSizePixel = 0
+            track.Active = true
+            corner(track, 5)
+            track.Parent = row
+
+            local fill = Instance.new("Frame")
+            fill.Size = UDim2.new(0, 0, 1, 0)
+            fill.BackgroundColor3 = ACCENT
+            fill.BorderSizePixel = 0
+            corner(fill, 5)
+            fill.Parent = track
+
+            local function snap(v)
+                v = math.clamp(v, min_v, max_v)
+                if rounding > 0 then
+                    v = math.floor((v - min_v) / rounding + 0.5) * rounding + min_v
+                    if v > max_v then v = max_v end
+                    if v < min_v then v = min_v end
+                end
+                return v
+            end
+            local function fmt_num(v)
+                if math.abs(v - math.floor(v + 0.5)) < 0.0001 then
+                    return tostring(math.floor(v + 0.5))
+                end
+                return tostring(tonumber(string.format("%.2f", v)))
+            end
+            local value = snap(tonumber(data.Default) or min_v)
+            local function render()
+                local t = (value - min_v) / (max_v - min_v)
+                fill.Size = UDim2.new(t, 0, 1, 0)
+                val_lbl.Text = fmt_num(value)
+            end
+            local function set_value(v)
+                value = snap(v)
+                if data.Flag then lib.Flags[data.Flag] = value end
+                render()
+            end
+            if data.Flag then lib.Flags[data.Flag] = value end
+            render()
+
+            local sliding = false
+            local function update_from_x(x)
+                local ax = track.AbsolutePosition.X
+                local aw = track.AbsoluteSize.X
+                if aw <= 0 then return end
+                local t = math.clamp((x - ax) / aw, 0, 1)
+                set_value(min_v + (max_v - min_v) * t)
+            end
+            track.InputBegan:Connect(function(input)
+                if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                    sliding = true
+                    update_from_x(input.Position.X)
+                end
+            end)
+            keep(UserInputService.InputChanged:Connect(function(input)
+                if sliding and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+                    update_from_x(input.Position.X)
+                end
+            end))
+            keep(UserInputService.InputEnded:Connect(function(input)
+                if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                    sliding = false
+                end
+            end))
+            return { Set = set_value, Get = function() return value end, Instance = row }
+        end
+
+        function sec:AddDropdown(data)
+            data = data or {}
+            local values = {}
+            local source = data.Values or data.Options or {}
+            if type(source) == "table" then
+                for k, v in pairs(source) do
+                    if type(k) == "number" then
+                        values[#values + 1] = tostring(v)
+                    end
+                end
+                if #values == 0 then
+                    for _, v in pairs(source) do
+                        values[#values + 1] = tostring(v)
+                    end
+                end
+            end
+            if #values == 0 then values = { "None" } end
+
+            local row = next_row(28)
+            local text = make_label(row, tostring(data.Text or "Dropdown"), 13, TEXT, false)
+            text.Size = UDim2.new(1, -112, 1, 0)
+            text.Position = UDim2.new(0, 0, 0, 0)
+
+            local current_lbl = make_label(row, "", 12, ACCENT, true)
+            current_lbl.Size = UDim2.new(0, 112, 1, 0)
+            current_lbl.Position = UDim2.new(1, -112, 0, 0)
+            current_lbl.TextXAlignment = Enum.TextXAlignment.Right
+
+            local list = Instance.new("Frame")
+            list.BackgroundColor3 = Color3.fromRGB(15, 15, 22)
+            list.BorderSizePixel = 0
+            list.Visible = false
+            order = order + 1
+            list.LayoutOrder = order
+            list.Size = UDim2.new(1, 0, 0, #values * 26 + (#values - 1) * 2 + 8)
+            corner(list, 6)
+            stroke(list, STROKE, 1)
+            list.Parent = section
+
+            local list_layout = Instance.new("UIListLayout")
+            list_layout.FillDirection = Enum.FillDirection.Vertical
+            list_layout.SortOrder = Enum.SortOrder.LayoutOrder
+            list_layout.Padding = UDim.new(0, 2)
+            list_layout.Parent = list
+
+            local list_pad = Instance.new("UIPadding")
+            list_pad.PaddingTop = UDim.new(0, 4)
+            list_pad.PaddingBottom = UDim.new(0, 4)
+            list_pad.PaddingLeft = UDim.new(0, 4)
+            list_pad.PaddingRight = UDim.new(0, 4)
+            list_pad.Parent = list
+
+            local value = values[1]
+            if data.Default ~= nil then
+                for i = 1, #values do
+                    if values[i] == tostring(data.Default) then
+                        value = values[i]
+                        break
+                    end
+                end
+            end
+            local function set_value(v, write_flag)
+                value = tostring(v)
+                current_lbl.Text = value .. "  v"
+                if write_flag ~= false and data.Flag then lib.Flags[data.Flag] = value end
+            end
+            if data.Flag then lib.Flags[data.Flag] = value end
+            set_value(value, false)
+
+            for i = 1, #values do
+                local opt = values[i]
+                local btn = Instance.new("TextButton")
+                btn.Size = UDim2.new(1, 0, 0, 26)
+                btn.BackgroundColor3 = Color3.fromRGB(22, 22, 32)
+                btn.BorderSizePixel = 0
+                btn.AutoButtonColor = false
+                btn.Text = opt
+                btn.TextColor3 = TEXT
+                btn.Font = Enum.Font.SourceSans
+                btn.TextSize = 12
+                btn.TextXAlignment = Enum.TextXAlignment.Left
+                btn.LayoutOrder = i
+                corner(btn, 4)
+                btn.Parent = list
+                btn.MouseButton1Click:Connect(function()
+                    set_value(opt)
+                    list.Visible = false
+                end)
+            end
+            row.InputBegan:Connect(function(input)
+                if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                    list.Visible = not list.Visible
+                end
+            end)
+            return { Set = set_value, Get = function() return value end, Instance = row }
+        end
+
+        function sec:AddColorPicker(data)
+            data = data or {}
+            local default_color = (typeof(data.Default) == "Color3" and data.Default) or Color3.fromRGB(255, 255, 255)
+            local row = next_row(28)
+            local text = make_label(row, tostring(data.Text or "Color"), 13, TEXT, false)
+            text.Size = UDim2.new(1, -52, 1, 0)
+            text.Position = UDim2.new(0, 0, 0, 0)
+
+            local swatch = Instance.new("TextButton")
+            swatch.Size = UDim2.fromOffset(40, 18)
+            swatch.AnchorPoint = Vector2.new(1, 0.5)
+            swatch.Position = UDim2.new(1, 0, 0.5, 0)
+            swatch.Text = ""
+            swatch.BorderSizePixel = 0
+            swatch.BackgroundColor3 = default_color
+            swatch.AutoButtonColor = false
+            corner(swatch, 4)
+            stroke(swatch, Color3.fromRGB(70, 70, 90), 1)
+            swatch.Parent = row
+
+            local palette_frame = Instance.new("Frame")
+            palette_frame.BackgroundColor3 = Color3.fromRGB(15, 15, 22)
+            palette_frame.BorderSizePixel = 0
+            palette_frame.Visible = false
+            local rows = math.ceil(#PALETTE / 8)
+            palette_frame.Size = UDim2.new(0, 228, 0, rows * 22 + 8)
+            order = order + 1
+            palette_frame.LayoutOrder = order
+            corner(palette_frame, 6)
+            stroke(palette_frame, STROKE, 1)
+            palette_frame.Parent = section
+
+            local grid = Instance.new("UIGridLayout")
+            grid.CellSize = UDim2.fromOffset(24, 18)
+            grid.CellPadding = UDim2.fromOffset(4, 4)
+            grid.SortOrder = Enum.SortOrder.LayoutOrder
+            grid.Parent = palette_frame
+
+            local pal_pad = Instance.new("UIPadding")
+            pal_pad.PaddingTop = UDim.new(0, 4)
+            pal_pad.PaddingBottom = UDim.new(0, 4)
+            pal_pad.PaddingLeft = UDim.new(0, 4)
+            pal_pad.PaddingRight = UDim.new(0, 4)
+            pal_pad.Parent = palette_frame
+
+            if data.Flag then lib.Flags[data.Flag] = default_color end
+            for i = 1, #PALETTE do
+                local color = PALETTE[i]
+                local btn = Instance.new("TextButton")
+                btn.Text = ""
+                btn.BorderSizePixel = 0
+                btn.AutoButtonColor = false
+                btn.BackgroundColor3 = color
+                btn.LayoutOrder = i
+                corner(btn, 3)
+                btn.Parent = palette_frame
+                btn.MouseButton1Click:Connect(function()
+                    swatch.BackgroundColor3 = color
+                    if data.Flag then lib.Flags[data.Flag] = color end
+                    palette_frame.Visible = false
+                end)
+            end
+            swatch.MouseButton1Click:Connect(function()
+                palette_frame.Visible = not palette_frame.Visible
+            end)
+            return { Instance = row }
+        end
+
+        function sec:AddLabel(data)
+            data = data or {}
+            local lbl = make_label(section, tostring(data.Text or ""), 12, MUTED, false)
+            lbl.LayoutOrder = order + 1
+            order = order + 1
+            lbl.Size = UDim2.new(1, 0, 0, 0)
+            lbl.AutomaticSize = Enum.AutomaticSize.Y
+            lbl.TextWrapped = true
+            lbl.TextYAlignment = Enum.TextYAlignment.Top
+            return {
+                Instance = lbl,
+                ChangeText = function(self, new_text)
+                    lbl.Text = tostring(new_text)
+                end,
+            }
+        end
+
+        function sec:AddButton(data)
+            data = data or {}
+            local btn = Instance.new("TextButton")
+            order = order + 1
+            btn.LayoutOrder = order
+            btn.Size = UDim2.new(1, 0, 0, 30)
+            btn.BackgroundColor3 = Color3.fromRGB(42, 36, 72)
+            btn.BorderSizePixel = 0
+            btn.AutoButtonColor = false
+            btn.Text = tostring(data.Text or "Button")
+            btn.TextColor3 = ACCENT
+            btn.Font = Enum.Font.SourceSansBold
+            btn.TextSize = 13
+            corner(btn, 6)
+            btn.Parent = section
+            btn.MouseButton1Click:Connect(function()
+                if type(data.Func) == "function" then pcall(data.Func) end
+            end)
+            return { Instance = btn }
+        end
+
+        return sec
+    end
+
+    -- ------------------------------------------------------------------
+    -- Tab methods: tabs own page buttons, pages live in the tab's holder.
+    -- ------------------------------------------------------------------
+    local tab_methods = {}
+    local all_tabs = {}
+
+    function tab_methods:_selectPage(page)
+        for _, p in ipairs(self.Pages) do
+            local active = (p == page)
+            p.Frame.Visible = active
+            p._button.BackgroundColor3 = active and Color3.fromRGB(38, 34, 62) or Color3.fromRGB(24, 24, 34)
+            p._button.TextColor3 = active and ACCENT or MUTED
+        end
+    end
+
+    function tab_methods:AddPage(pdata)
+        pdata = pdata or {}
+        local page_btn = Instance.new("TextButton")
+        page_btn.Size = UDim2.new(0, 96, 1, 0)
+        page_btn.BackgroundColor3 = Color3.fromRGB(24, 24, 34)
+        page_btn.BorderSizePixel = 0
+        page_btn.AutoButtonColor = false
+        page_btn.Text = tostring(pdata.Title or "Page")
+        page_btn.TextColor3 = MUTED
+        page_btn.Font = Enum.Font.SourceSansBold
+        page_btn.TextSize = 13
+        page_btn.LayoutOrder = #self.Pages + 1
+        corner(page_btn, 6)
+        page_btn.Parent = pagebar
+
+        local frame = Instance.new("Frame")
+        frame.Size = UDim2.new(1, 0, 1, 0)
+        frame.BackgroundTransparency = 1
+        frame.Visible = false
+        frame.Parent = self._pagesFrame
+
+        local function make_column(side)
+            local sf = Instance.new("ScrollingFrame")
+            sf.BackgroundTransparency = 1
+            sf.BorderSizePixel = 0
+            sf.ScrollBarThickness = 5
+            sf.ScrollBarImageColor3 = ACCENT
+            sf.CanvasSize = UDim2.new(0, 0, 0, 0)
+            sf.AutomaticCanvasSize = Enum.AutomaticSize.Y
+            sf.ClipsDescendants = true
+            if side == 1 then
+                sf.Position = UDim2.new(0, 0, 0, 0)
+                sf.Size = UDim2.new(0.5, -6, 1, 0)
+            else
+                sf.Position = UDim2.new(0.5, 6, 0, 0)
+                sf.Size = UDim2.new(0.5, -6, 1, 0)
+            end
+            sf.Parent = frame
+            local col_layout = Instance.new("UIListLayout")
+            col_layout.FillDirection = Enum.FillDirection.Vertical
+            col_layout.SortOrder = Enum.SortOrder.LayoutOrder
+            col_layout.Padding = UDim.new(0, 10)
+            col_layout.Parent = sf
+            return sf
+        end
+
+        local page = setmetatable({
+            Title = tostring(pdata.Title or "Page"),
+            Frame = frame,
+            Columns = pdata.Columns or 2,
+            _columns = { make_column(1), make_column(2) },
+            _section_count = { 0, 0 },
+            _button = page_btn,
+        }, { __index = page_methods })
+        self.Pages[#self.Pages + 1] = page
+        page_btn.MouseButton1Click:Connect(function()
+            self:_selectPage(page)
+        end)
+        if #self.Pages == 1 then
+            self:_selectPage(page)
+        end
+        return page
+    end
+
+    function lib:AddTab(data)
+        data = data or {}
+        local tab_btn = Instance.new("TextButton")
+        tab_btn.Size = UDim2.new(0, 110, 1, 0)
+        tab_btn.BackgroundColor3 = Color3.fromRGB(30, 28, 46)
+        tab_btn.BorderSizePixel = 0
+        tab_btn.AutoButtonColor = false
+        tab_btn.Text = tostring(data.Title or "Tab")
+        tab_btn.TextColor3 = ACCENT
+        tab_btn.Font = Enum.Font.SourceSansBold
+        tab_btn.TextSize = 14
+        tab_btn.LayoutOrder = #all_tabs + 1
+        corner(tab_btn, 6)
+        tab_btn.Parent = tabbar
+
+        local pages_frame = Instance.new("Frame")
+        pages_frame.Size = UDim2.new(1, 0, 1, 0)
+        pages_frame.BackgroundTransparency = 1
+        pages_frame.Parent = pages_holder
+
+        local tab = setmetatable({
+            Title = tostring(data.Title or "Tab"),
+            Pages = {},
+            _pagesFrame = pages_frame,
+            Items = {
+                Button = { Instance = tab_btn },
+                Pages = { Instance = pages_frame },
+            },
+        }, { __index = tab_methods })
+        all_tabs[#all_tabs + 1] = tab
+        tab_btn.MouseButton1Click:Connect(function()
+            for _, t in ipairs(all_tabs) do
+                local active = (t == tab)
+                t._pagesFrame.Visible = active
+                t.Items.Button.Instance.BackgroundColor3 = active and Color3.fromRGB(30, 28, 46) or Color3.fromRGB(20, 20, 28)
+                t.Items.Button.Instance.TextColor3 = active and ACCENT or MUTED
+            end
+            if tab.Pages[1] then tab:_selectPage(tab.Pages[1]) end
+        end)
+        return tab
+    end
+
+    lib.Window = setmetatable({ Title = "Fallen Extended", Build = "standalone" }, { __index = lib })
+
+    function lib:Notify(data)
+        data = data or {}
+        local text = tostring(data.Title or "Extended")
+        if data.Text then text = text .. " - " .. tostring(data.Text) end
+        notify(text)
+    end
+
+    function lib:Unload()
+        if gui then pcall(function() gui:Destroy() end) end
+    end
+
+    return lib
+end
+
+-- ============================================================================
 -- 12. MENU INJECTION  (Fallen Ultimate's Library, new tab "Extended")
 -- ============================================================================
 local function build_menu(lib)
@@ -2311,8 +3029,9 @@ local function cleanup()
 
     if Ext.tab then
         pcall(function()
-            if Ext.tab.Items.Button and Ext.tab.Items.Button.Instance then Ext.tab.Items.Button.Instance:Destroy() end
-            if Ext.tab.Items.Pages and Ext.tab.Items.Pages.Instance then Ext.tab.Items.Pages.Instance:Destroy() end
+            if Ext.tab.Items and Ext.tab.Items.Button and Ext.tab.Items.Button.Instance then Ext.tab.Items.Button.Instance:Destroy() end
+            if Ext.tab.Items and Ext.tab.Items.Pages and Ext.tab.Items.Pages.Instance then Ext.tab.Items.Pages.Instance:Destroy() end
+            if type(Ext.tab.Destroy) == "function" then Ext.tab:Destroy() end
         end)
         Ext.tab = nil
     end
@@ -2329,42 +3048,45 @@ end
 
 notify("Fallen Extended v" .. EXT_VERSION .. " starting")
 
--- 1) Inject the tab as soon as Fallen Ultimate's Library exists. This no longer
---    waits on the server gate, so the tab appears even while the character is
---    still spawning, and the console states exactly what is missing if it is not.
+-- 1) Prefer Fallen Ultimate's Library when it is actually running. The Dec 2026
+--    probe showed it usually is NOT loaded at all: getgenv().Library nil, no
+--    Library table among 9266 getgc tables, no Fallen ScreenGui. Its May 2026
+--    build cannot boot in the current game anyway (waits for removed
+--    SettingsModule / AssetContainer). So poll quickly and, if no real Library
+--    appears, build the built-in standalone window instead of waiting 3 min.
 local lib, lib_why = nil, "not checked"
 local lib_start = os.clock()
-local lib_notified = false
-local lib_last_warn = 0
 local last_gc_try = -100
-while true do
-    local allow_gc = (os.clock() - last_gc_try) >= 2
+while os.clock() - lib_start < 5 do
+    local allow_gc = (os.clock() - lib_start) >= 1 and (os.clock() - last_gc_try) >= 2
     if allow_gc then last_gc_try = os.clock() end
     lib, lib_why = discover_library(allow_gc)
     if lib then break end
-    local elapsed = os.clock() - lib_start
-    if elapsed >= 180 then break end
-    if elapsed - lib_last_warn >= 15 then
-        lib_last_warn = elapsed
-        boot_warn("waiting for Fallen Ultimate menu: " .. tostring(lib_why))
-    end
-    if elapsed >= 8 and not lib_notified then
-        lib_notified = true
-        notify("Fallen Extended: waiting for Fallen Ultimate (" .. tostring(lib_why) .. ")")
-    end
-    task_wait(0.25)
+    task_wait(0.2)
 end
+local discover_why = lib_why
+local standalone = false
 if not lib then
-    notify("Fallen Ultimate menu not found (" .. tostring(lib_why) .. "). Start Fallen Ultimate first, then run this loader inside the server.")
-    return
+    local ok_own, own_res = pcall(build_standalone_library)
+    if ok_own and type(own_res) == "table" then
+        lib = own_res
+        standalone = true
+        Ext.standalone = true
+        boot_warn("Fallen Ultimate not found (" .. tostring(discover_why) .. ") - built-in standalone menu built")
+        notify("Fallen Extended v" .. EXT_VERSION .. ": Fallen Ultimate not running - standalone menu built")
+    else
+        boot_warn("standalone menu failed: " .. tostring(own_res))
+        notify("Fallen Extended: standalone menu failed: " .. tostring(own_res))
+        return
+    end
 end
 Ext.library = lib
-Ext.library_source = lib_why
+Ext.library_source = standalone and "standalone" or discover_why
 Ext.alive = true
 genv.FallenExtended = Ext
-if lib_why ~= "getgenv().Library" then
-    boot_warn("Library found via " .. tostring(lib_why))
-    notify("Fallen Extended: Library found via " .. tostring(lib_why))
+if not standalone and discover_why ~= "getgenv().Library" then
+    boot_warn("Library found via " .. tostring(discover_why))
+    notify("Fallen Extended: Library found via " .. tostring(discover_why))
 end
 
 -- Fallen's unload must take us down with it.
@@ -2387,8 +3109,13 @@ if type(menu_res) == "table" and #menu_res > 0 then
     boot_warn("menu built with " .. tostring(#menu_res) .. " failed part(s): " .. tostring(menu_res[1]))
     notify("Extended tab added with errors: " .. tostring(menu_res[1]))
 else
-    boot_warn("tab 'Extended' injected into Fallen Ultimate")
-    notify("Fallen Extended v" .. EXT_VERSION .. ": tab 'Extended' added to Fallen Ultimate")
+    if standalone then
+        boot_warn("standalone menu built (tab 'Extended')")
+        notify("Fallen Extended v" .. EXT_VERSION .. ": standalone menu ready")
+    else
+        boot_warn("tab 'Extended' injected into Fallen Ultimate")
+        notify("Fallen Extended v" .. EXT_VERSION .. ": tab 'Extended' added to Fallen Ultimate")
+    end
 end
 
 -- Guard bypass: both layers, retried while the AC scripts spin up. Never
@@ -2486,7 +3213,11 @@ task_spawn(function()
     end
 end)
 
-notify("Fallen Extended v" .. EXT_VERSION .. " active: tab 'Extended' ready")
+if standalone then
+    notify("Fallen Extended v" .. EXT_VERSION .. " active: standalone menu ready")
+else
+    notify("Fallen Extended v" .. EXT_VERSION .. " active: tab 'Extended' ready")
+end
 pcall(function()
     lib:Notify({ Title = "Extended v" .. EXT_VERSION .. " active", Lifetime = 4 })
 end)
