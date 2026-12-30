@@ -1,8 +1,9 @@
--- Fallen Extended loader: fetch with mirrors, report every failure as a toast.
+-- Fallen Extended loader: mirrors + cache-buster + visible errors.
+local buster = "?v=" .. tostring(os.time())
 local urls = {
-    "https://raw.githubusercontent.com/jonnypups/fallen-ext/main/fallen_ext.lua",
+    "https://raw.githubusercontent.com/jonnypups/fallen-ext/main/fallen_ext.lua" .. buster,
+    "https://raw.githack.com/jonnypups/fallen-ext/main/fallen_ext.lua" .. buster,
     "https://cdn.jsdelivr.net/gh/jonnypups/fallen-ext@main/fallen_ext.lua",
-    "https://raw.githack.com/jonnypups/fallen-ext/main/fallen_ext.lua",
 }
 
 local function toast(text)

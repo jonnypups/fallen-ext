@@ -5,6 +5,8 @@
  language : Lua (Luau)        target : Roblox / Fallen Survival
  needs    : executor with getgenv, gethui,
             writefile/getcustomasset + crypt.base64 (arrow/sound only)
+            optional guard layer: filtergc, getrawmetatable, setrawmetatable,
+            hookfunction, islclosure, getupvalues
 ------------------------------------------------------------------------------
  sources
    fallen_ultimate.lua - Library UI, window injection
@@ -14,6 +16,10 @@
    scorp.lua           - character-hit validation (CreateBlood + CreateHole),
                          hit sound presets + hit marker, crosshair presets,
                          player boxes, NPC / boss boxes, world node/loot ESP
+   4xure/opcode        - Dec 2026 current-gen guard bypass layout: filtergc
+                         table scan with __index rawget + neutering detector
+                         closures that carry the { writeu8, clamp, sub } writer
+                         table in their upvalues
 ------------------------------------------------------------------------------
  flow
    1. menu inject  - fires a start toast immediately, waits for Fallen
@@ -29,10 +35,12 @@
                      core modules (ItemClass, VFXModule, ToolInfo, Items,
                      RaycastUtil). SettingsModule no longer exists in the
                      live game and is NOT required.
-                     No anti-cheat bypass is installed: the old fishy.solutions
-                     guard-table bypass from fallen_ultimate.lua (May 2026) is
-                     obsolete and Fallen Ultimate already patches that table
-                     itself when it is still present.
+                     Guard bypass (layer 2): v1.1.x stripped the old bypass as
+                     dead; the Dec 2026 opcode source shows the same guard
+                     table is still live, now scanned with filtergc and paired
+                     with a second layer that neuters detector closures whose
+                     upvalues hold the { writeu8, clamp, sub } writer table.
+                     Both layers are ported (best-effort, never kicks).
    3. modules      - client side only, nothing is sent to any remote:
                        Self Chams / Self Highlight   (b51w714.txt)
                        ESP Arrows                    (s18mkkb.txt)
@@ -48,7 +56,7 @@
 ==============================================================================
 ]]
 
-local EXT_VERSION = "1.2.0"
+local EXT_VERSION = "1.3.0"
 
 -- ============================================================================
 -- 0. SHIMS + STATE
@@ -148,8 +156,173 @@ local function server_state()
     return ready == true, why
 end
 
+
 -- ============================================================================
--- 2. SHARED HELPERS
+-- 2. ANTICHEAT GUARD (current generation: Dec 2026 "opcode" source)
+--    Two layers, same as the cheat that is currently not getting banned:
+--    a) raw-metatable whitelist on the self-referencing AC guard table
+--       (filtergc("table") scan; identical entry shapes to the 2026 logger)
+--    b) neuters detector closures whose upvalues hold the AC payload writer
+--       table { writeu8, clamp, sub } via hookfunction(fn, function() end)
+--    The old getgc port missed (a) whenever Fallen Ultimate had already set
+--    the metatable and never had (b). Everything is best-effort: missing
+--    executor APIs only leave the guard "partial", never kick or crash.
+-- ============================================================================
+local guard = {
+    table_ok = false,
+    table_source = nil, -- "installed" (us) or "external" (Fallen Ultimate)
+    closures = 0,
+    runs = 0,
+    last_error = nil,
+}
+
+local function guard_entry_allowed(value)
+    local id1 = rawget(value, 1)
+    local id2 = rawget(value, 2)
+    local id4 = rawget(value, 4)
+    local len = rawlen(value)
+    if not id1 then return false end
+    if type(id1) == "table" and len == 2 and rawlen(id1) == 1 and (not rawget(id1, "n")) then
+        local inside_val = rawget(id1, 1)
+        local outside_val = id2
+        return inside_val ~= nil and outside_val ~= nil
+            and tonumber(inside_val) ~= nil and tonumber(outside_val) ~= nil
+    elseif type(id1) == "number" and rawequal(id1, 2) then
+        if len == 1 then return true end
+        return len == 4 and rawequal(id4, false)
+    elseif type(id1) == "string" and type(id2) == "number" and rawequal(id2, 7) then
+        return true
+    end
+    return false
+end
+
+local function guard_writer_upvalue(tbl)
+    if type(tbl) ~= "table" then return false end
+    local marked, count = {}, 0
+    for k in pairs(tbl) do
+        if k == "writeu8" or k == "clamp" or k == "sub" then
+            if not marked[k] then
+                marked[k] = true
+                count = count + 1
+            end
+        end
+    end
+    return count == 3
+end
+
+local function guard_is_logger_table(tbl)
+    local has_one, has_self = false, false
+    for _, value in pairs(tbl) do
+        if type(value) == "number" and rawequal(value, 1) then has_one = true end
+        if rawequal(value, tbl) then has_self = true end
+    end
+    return has_one, has_self
+end
+
+local function guard_install_table(tbl)
+    return pcall(setrawmetatable, tbl, {
+        __newindex = function(self, index, value)
+            if index == 1 and type(value) == "table" and not guard_entry_allowed(value) then
+                return
+            end
+            return rawset(self, index, value)
+        end,
+        __index = function(self, index)
+            return rawget(self, index)
+        end,
+    })
+end
+
+local guard_hooked_closures = setmetatable({}, { __mode = "k" })
+
+local function guard_scan_once()
+    guard.runs = guard.runs + 1
+    if type(filtergc) ~= "function" then
+        guard.last_error = "filtergc unavailable"
+        return
+    end
+    local scan_tables = type(getrawmetatable) == "function" and type(setrawmetatable) == "function"
+    if scan_tables then
+        local ok = pcall(function()
+            for _, tbl in filtergc("table", {}) do
+                if type(tbl) == "table" then
+                    local has_one, has_self = guard_is_logger_table(tbl)
+                    if has_one and has_self then
+                        local mt = getrawmetatable(tbl)
+                        if mt then
+                            local ok_mt, newindex = pcall(function() return rawget(mt, "__newindex") end)
+                            if ok_mt and type(newindex) == "function" then
+                                guard.table_ok = true
+                                if guard.table_source == nil then guard.table_source = "external" end
+                            end
+                        elseif rawget(tbl, 1) == nil then
+                            if guard_install_table(tbl) then
+                                guard.table_ok = true
+                                guard.table_source = "installed"
+                            end
+                        end
+                    end
+                end
+            end
+        end)
+        if not ok then guard.last_error = "table scan error" end
+    end
+    local scan_fns = type(islclosure) == "function" and type(getupvalues) == "function" and type(hookfunction) == "function"
+    if scan_fns then
+        local hooked_now = 0
+        local ok = pcall(function()
+            for _, fn in filtergc("function", {}) do
+                local is_lua = false
+                if not guard_hooked_closures[fn] then
+                    local ok_l, res_l = pcall(islclosure, fn)
+                    is_lua = ok_l and res_l == true
+                end
+                if is_lua then
+                    local ok_u, ups = pcall(getupvalues, fn)
+                    if ok_u and type(ups) == "table" then
+                        for _, up in pairs(ups) do
+                            if guard_writer_upvalue(up) then
+                                local ok_h = pcall(function() hookfunction(fn, function() end) end)
+                                if ok_h then
+                                    guard_hooked_closures[fn] = true
+                                    hooked_now = hooked_now + 1
+                                end
+                                break
+                            end
+                        end
+                    end
+                end
+            end
+        end)
+        if ok then guard.closures = guard.closures + hooked_now else guard.last_error = "closure scan error" end
+    end
+end
+
+local function guard_summary()
+    local parts = {}
+    if guard.table_ok then
+        parts[#parts + 1] = "table " .. tostring(guard.table_source or "ok")
+    else
+        parts[#parts + 1] = "table pending"
+    end
+    if guard.closures > 0 then
+        parts[#parts + 1] = "cells " .. tostring(guard.closures)
+    else
+        parts[#parts + 1] = "cells pending"
+    end
+    return "guard: " .. table.concat(parts, " + ")
+end
+
+local function update_guard_status()
+    local label = Ext.status_label
+    if not label then return end
+    pcall(function()
+        label:ChangeText("Extended v" .. EXT_VERSION .. " | " .. guard_summary() .. " | client-side")
+    end)
+end
+
+-- ============================================================================
+-- 3. SHARED HELPERS
 -- ============================================================================
 local hui_root = nil
 local function get_hui_root()
@@ -237,7 +410,7 @@ local function is_teammate(player)
 end
 
 -- ============================================================================
--- 3. MODULE: SELF CHAMS + SELF HIGHLIGHT   (ported from b51w714.txt)
+-- 4. MODULE: SELF CHAMS + SELF HIGHLIGHT   (ported from b51w714.txt)
 --    Character BaseParts are cloned into a "\0" model under CurrentCamera,
 --    originals are forced to Transparency 1, decals are blanked, and every
 --    frame the clones are moved to the originals' CFrame.
@@ -395,7 +568,7 @@ local function self_vis_update()
 end
 
 -- ============================================================================
--- 4. MODULE: PLAYER HIGHLIGHTS (client-side Highlight, nothing replicated)
+-- 5. MODULE: PLAYER HIGHLIGHTS (client-side Highlight, nothing replicated)
 -- ============================================================================
 local esp_highlights = { entries = {} }
 
@@ -449,7 +622,7 @@ local function esp_highlights_update()
 end
 
 -- ============================================================================
--- 5. MODULE: ESP ARROWS   (ported from s18mkkb.txt)
+-- 6. MODULE: ESP ARROWS   (ported from s18mkkb.txt)
 --    Off-screen players only: an arrow sits on a circle of radius R around
 --    the viewport centre, rotated toward the player, with optional health
 --    bar, name and distance. Fades in/out with the same exponential curve
@@ -760,7 +933,7 @@ local function arrows_update()
 end
 
 -- ============================================================================
--- 6. MODULE: BOX ESP (players + NPC / boss)   (box math from scorp.lua)
+-- 7. MODULE: BOX ESP (players + NPC / boss)   (box math from scorp.lua)
 --     Thin Frames per box: black outer line, colored inner line, health bar,
 --     name and distance. Static box projects torso up/down; Dynamic wraps
 --     the body parts. NPC names are the scorp.lua Military / Events map.
@@ -1122,7 +1295,7 @@ local function boxes_update()
 end
 
 -- ============================================================================
--- 7. MODULE: WORLD ESP (resource nodes, containers, drops)   (scorp.lua map)
+-- 8. MODULE: WORLD ESP (resource nodes, containers, drops)   (scorp.lua map)
 --     Text labels over Nodes / Bases / Drops; names are normalised the same
 --     way as scorp.lua so "Iron_Node", "MetalNode", "Stone Node" all match.
 -- ============================================================================
@@ -1303,7 +1476,7 @@ local function world_update()
 end
 
 -- ============================================================================
--- 8. MODULE: TRACERS   (ported from 7xtntwv.txt, screen "Line" style)
+-- 9. MODULE: TRACERS   (ported from 7xtntwv.txt, screen "Line" style)
 --    Line from the tracer origin (bottom centre / screen centre) to every
 --    visible player, gradient color, UIGradient along the line.
 -- ============================================================================
@@ -1397,7 +1570,7 @@ local function tracers_update()
 end
 
 -- ============================================================================
--- 9. MODULE: CROSSHAIR   (s18mkkb base + scorp.lua presets / spin / outline)
+-- 10. MODULE: CROSSHAIR   (s18mkkb base + scorp.lua presets / spin / outline)
 --    Eight line Frames with a black backing Frame each, plus a center dot.
 --    Presets: Cross, Circle, Hexagram, Star of David, Dot, Custom.
 -- ============================================================================
@@ -1583,7 +1756,7 @@ local function crosshair_update(dt)
 end
 
 -- ============================================================================
--- 10. MODULE: HIT SOUNDS + HIT MARKER + HIT TRACERS
+-- 11. MODULE: HIT SOUNDS + HIT MARKER + HIT TRACERS
 --    Hooked: VFXModule.CreateBlood and VFXModule.CreateHole. A call whose
 --    traceback has no "function HitVFX" and whose target is a character / AI
 --    hitbox is our own bullet. A 40 ms debounce collapses Blood+Hole pairs.
@@ -1850,7 +2023,7 @@ local function uninstall_hit_hook()
 end
 
 -- ============================================================================
--- 11. MENU INJECTION  (Fallen Ultimate's Library, new tab "Extended")
+-- 12. MENU INJECTION  (Fallen Ultimate's Library, new tab "Extended")
 -- ============================================================================
 local function build_menu(lib)
     local ok_tab, tab_res = pcall(function()
@@ -1979,7 +2152,7 @@ local function build_menu(lib)
     hit_section:AddSlider({ Text = "Hit Tracer Duration", Flag = "ExtHitTracerDuration", Min = 0.1, Max = 2, Default = 0.35, Rounding = 0.05 })
 
     local status_section = utility:AddSection({ Title = "Status", Side = 2 })
-    status_section:AddLabel({ Text = "Extended v" .. EXT_VERSION .. " | client-side visuals only" })
+    Ext.status_label = status_section:AddLabel({ Text = "Extended v" .. EXT_VERSION .. " | " .. guard_summary() .. " | client-side" })
     end)
 
     Ext.menu_failures = failures
@@ -2006,7 +2179,7 @@ local function library_state()
 end
 
 -- ============================================================================
--- 12. CLEANUP
+-- 13. CLEANUP
 -- ============================================================================
 local function cleanup()
     if not Ext.alive then return end
@@ -2060,7 +2233,7 @@ local function cleanup()
 end
 
 -- ============================================================================
--- 13. BOOT
+-- 14. BOOT
 -- ============================================================================
 local function boot_warn(msg)
     Ext.last_error = tostring(msg)
@@ -2122,6 +2295,26 @@ else
     boot_warn("tab 'Extended' injected into Fallen Ultimate")
     notify("Fallen Extended v" .. EXT_VERSION .. ": tab 'Extended' added to Fallen Ultimate")
 end
+
+-- Guard bypass: both layers, retried while the AC scripts spin up. Never
+-- blocks the boot, never kicks; the Status label reflects what got installed.
+task_spawn(function()
+    if type(filtergc) ~= "function" then
+        boot_warn("guard: filtergc unavailable, bypass skipped (executor without filtergc)")
+        update_guard_status()
+        return
+    end
+    local guard_deadline = os.clock() + 120
+    while Ext.alive and os.clock() < guard_deadline do
+        local ok_scan, scan_err = pcall(guard_scan_once)
+        if not ok_scan then guard.last_error = tostring(scan_err) end
+        update_guard_status()
+        if guard.table_ok and guard.closures > 0 then break end
+        task_wait(guard.runs <= 10 and 2 or 5)
+    end
+    update_guard_status()
+    boot_warn("guard: " .. guard_summary() .. (guard.last_error and (" (" .. tostring(guard.last_error) .. ")") or ""))
+end)
 
 -- 2) Features stay off until we are really in a Fallen Survival round.
 local ready, gate_why = server_state()
