@@ -386,6 +386,9 @@ local function BuildSnapshot()
 		}
 	end
 
+	if type(Root.Misc) == "table" then
+		Data.Misc = { Settings = CopyTable(Root.Misc.Settings) }
+	end
 	return Data
 end
 
@@ -429,6 +432,11 @@ local function ApplySnapshot(Data)
 		if type(Root.Rivals.Functions) == "table" and type(Root.Rivals.Functions.SyncState) == "function" then
 			pcall(Root.Rivals.Functions.SyncState)
 		end
+	end
+
+	if type(Data.Misc) == "table" and type(Root.Misc) == "table" then
+		ApplyTable(Root.Misc.Settings, Data.Misc.Settings)
+		Root.Misc.Functions:SyncState()
 	end
 
 	if type(Root.SyncUI) == "function" then

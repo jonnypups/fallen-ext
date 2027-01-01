@@ -44,6 +44,7 @@ local function CleanupExisting()
 			if Current.UI and Current.UI.Destroy then Current.UI.Destroy() end
 		end)
 		pcall(function()
+			if Current.Misc then Current.Misc.Functions:Exit() end
 			if Current.Configs and Current.Configs.Functions and Current.Configs.Functions.Stop then
 				Current.Configs.Functions:Stop()
 			end
@@ -67,7 +68,6 @@ local function CleanupExisting()
 	end
 end
 
-Notify("MaDjugaHook", "Запуск...", 4)
 
 -- Если прошлый запуск упал на середине или скрипт запущен повторно — чистим старый экземпляр
 CleanupExisting()
@@ -789,6 +789,8 @@ end
 
 local function IsTriggerInput(Input)
 	local Key = Environment.Settings.TriggerKey
+	local Aliases = { MouseButton4 = "F13", MouseButton5 = "F14" }
+	Key = Aliases[Key] or Key
 	if type(Key) ~= "string" or Key == "" then
 		return false
 	end
@@ -4352,6 +4354,9 @@ local function BuildSnapshot()
 		}
 	end
 
+	if type(Root.Misc) == "table" then
+		Data.Misc = { Settings = CopyTable(Root.Misc.Settings) }
+	end
 	return Data
 end
 
@@ -4395,6 +4400,11 @@ local function ApplySnapshot(Data)
 		if type(Root.Rivals.Functions) == "table" and type(Root.Rivals.Functions.SyncState) == "function" then
 			pcall(Root.Rivals.Functions.SyncState)
 		end
+	end
+
+	if type(Data.Misc) == "table" and type(Root.Misc) == "table" then
+		ApplyTable(Root.Misc.Settings, Data.Misc.Settings)
+		Root.Misc.Functions:SyncState()
 	end
 
 	if type(Root.SyncUI) == "function" then
@@ -4630,6 +4640,141 @@ if RunService and RunService.Heartbeat then
 end
 ]===]
 
+MaDjugaHookModules.Misc = [===[
+-- Shared movement controls; loaded in every game, independently of Rivals.
+local Root = getgenv().MaDjugaHook
+if not Root or Root.Misc then return end
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local Input = game:GetService("UserInputService")
+local Player = Players.LocalPlayer
+local function Defaults()
+	return { SpeedEnabled = false, Speed = 24, FlyEnabled = false, FlySpeed = 40,
+		SpeedKey = "", FlyKey = "" }
+end
+local State = { Settings = Defaults(), Functions = {} }
+Root.Misc = State
+local ActiveHumanoid, SavedSpeed, AppliedSpeed
+local FlyRoot, Attachment, Velocity
+local Connections = {}
+local function Number(Value, Default, Low, High)
+	local N = tonumber(Value)
+	if not N or N ~= N then return Default end
+	return math.clamp(N, Low, High)
+end
+local function StopSpeed()
+	if ActiveHumanoid and ActiveHumanoid.Parent and SavedSpeed ~= nil
+		and ActiveHumanoid.WalkSpeed == AppliedSpeed then
+		ActiveHumanoid.WalkSpeed = SavedSpeed
+	end
+	ActiveHumanoid, SavedSpeed, AppliedSpeed = nil, nil, nil
+end
+local function StopFly()
+	if Velocity then Velocity:Destroy() end
+	if Attachment then Attachment:Destroy() end
+	FlyRoot, Attachment, Velocity = nil, nil, nil
+end
+local function Down(Key)
+	return Input:IsKeyDown(Key) and 1 or 0
+end
+local function Step()
+	local Character = Player.Character
+	local Humanoid = Character and Character:FindFirstChildOfClass("Humanoid")
+	local Part = Character and Character:FindFirstChild("HumanoidRootPart")
+	if not Humanoid or Humanoid.Health <= 0 or not Part or not Part:IsA("BasePart") then
+		StopSpeed()
+		StopFly()
+		return
+	end
+	local Settings = State.Settings
+	if Settings.SpeedEnabled then
+		if ActiveHumanoid ~= Humanoid then
+			StopSpeed()
+			ActiveHumanoid, SavedSpeed = Humanoid, Humanoid.WalkSpeed
+		elseif AppliedSpeed and Humanoid.WalkSpeed ~= AppliedSpeed then
+			-- Preserve a new server/game baseline when this override is disabled.
+			SavedSpeed = Humanoid.WalkSpeed
+		end
+		AppliedSpeed = Number(Settings.Speed, 24, 1, 150)
+		Humanoid.WalkSpeed = AppliedSpeed
+	else
+		StopSpeed()
+	end
+	if not Settings.FlyEnabled or Part.Anchored or Humanoid.Sit then
+		StopFly()
+		return
+	end
+	if FlyRoot ~= Part or not Velocity or not Velocity.Parent then
+		StopFly()
+		FlyRoot = Part
+		Attachment = Instance.new("Attachment")
+		Attachment.Name = "MaDjugaHook_FlyAttachment"
+		Attachment.Parent = Part
+		Velocity = Instance.new("LinearVelocity")
+		Velocity.Name = "MaDjugaHook_FlyVelocity"
+		Velocity.Attachment0 = Attachment
+		Velocity.RelativeTo = Enum.ActuatorRelativeTo.World
+		Velocity.VelocityConstraintMode = Enum.VelocityConstraintMode.Vector
+		Velocity.ForceLimitsEnabled = false
+		Velocity.VectorVelocity = Vector3.zero
+		Velocity.Parent = Part
+	end
+	local Direction = Vector3.zero
+	local Camera = workspace.CurrentCamera
+	if Camera and not Input:GetFocusedTextBox() then
+		local X = Down(Enum.KeyCode.D) - Down(Enum.KeyCode.A)
+		local Z = Down(Enum.KeyCode.W) - Down(Enum.KeyCode.S)
+		local Y = Down(Enum.KeyCode.Space) - math.max(Down(Enum.KeyCode.LeftControl), Down(Enum.KeyCode.RightControl))
+		Direction = Camera.CFrame.RightVector * X + Camera.CFrame.LookVector * Z + Vector3.yAxis * Y
+		if Input.TouchEnabled and not Input.KeyboardEnabled then
+			Direction = Humanoid.MoveDirection
+		end
+		if Direction.Magnitude > 1 then Direction = Direction.Unit end
+	end
+	Velocity.VectorVelocity = Direction * Number(Settings.FlySpeed, 40, 1, 150)
+end
+function State.Functions:SyncState()
+	if not State.Settings.SpeedEnabled then StopSpeed() end
+	if not State.Settings.FlyEnabled then StopFly() end
+end
+function State.Functions:ResetSettings()
+	StopSpeed()
+	StopFly()
+	State.Settings = Defaults()
+end
+function State.Functions:Exit()
+	for _, Connection in pairs(Connections) do Connection:Disconnect() end
+	StopSpeed()
+	StopFly()
+	if Root.Misc == State then Root.Misc = nil end
+end
+local Aliases = { MouseButton4 = "F13", MouseButton5 = "F14" }
+function State.Functions:Matches(Key, Event)
+	if type(Key) ~= "string" or Key == "" then return false end
+	Key = Aliases[Key] or Key
+	return Event.KeyCode.Name == Key or Event.UserInputType.Name == Key
+end
+Connections.Input = Input.InputBegan:Connect(function(Event)
+	if Input:GetFocusedTextBox() or (Root.Bind and Root.Bind.IsCapturing and Root.Bind.IsCapturing()) then return end
+	for _, Name in ipairs({ "Speed", "Fly" }) do
+		if State.Functions:Matches(State.Settings[Name .. "Key"], Event) then
+			State.Settings[Name .. "Enabled"] = not State.Settings[Name .. "Enabled"]
+			State.Functions:SyncState()
+			if Root.SyncUI then pcall(Root.SyncUI) end
+		end
+	end
+end)
+Connections.Step = RunService.Heartbeat:Connect(function()
+	local Ok, Error = pcall(Step)
+	if not Ok then
+		StopSpeed()
+		StopFly()
+		State.Settings.SpeedEnabled, State.Settings.FlyEnabled = false, false
+		warn("[MaDjugaHook/Misc] " .. tostring(Error))
+	end
+end)
+]===]
+
 getgenv().MaDjugaHookModules = MaDjugaHookModules
 
 local MainSource = [===[
@@ -4705,6 +4850,7 @@ if IsRivals then
 	LoadModule("Rivals", "MaDjugaHook-Rivals.lua")
 end
 
+LoadModule("Misc", "MaDjugaHook-Misc.lua")
 LoadModule("Configs", "MaDjugaHook-Configs.lua")
 
 --// Variables
@@ -4751,6 +4897,7 @@ local Root = getgenv().MaDjugaHook
 local Aimbot, WallHack = Root.Aimbot, Root.WallHack
 local Rivals = Root.Rivals
 local Configs = Root.Configs
+local Misc = Root.Misc
 local Parts, Fonts, TracersType = {"Head", "HumanoidRootPart", "Torso", "Left Arm", "Right Arm", "Left Leg", "Right Leg", "LeftHand", "RightHand", "LeftLowerArm", "RightLowerArm", "LeftUpperArm", "RightUpperArm", "LeftFoot", "LeftLowerLeg", "UpperTorso", "LeftUpperLeg", "RightFoot", "RightLowerLeg", "LowerTorso", "RightUpperLeg"}, {"UI", "System", "Plex", "Monospace"}, {"Bottom", "Center", "Mouse"}
 
 if IsRivals and not Rivals then
@@ -4837,7 +4984,7 @@ local function CreateBindGui()
 		Hint.Font = Enum.Font.Gotham
 		Hint.TextSize = 14
 		Hint.TextColor3 = Color3.fromRGB(226, 76, 138)
-		Hint.Text = "Клавиатура, мышь, геймпад или тач. Escape — отмена."
+		Hint.Text = "Escape — отмена. M4/M5: назначь F13/F14 в ПО мыши."
 		Hint.Parent = Panel
 
 		BindState.Gui = Gui
@@ -4852,6 +4999,8 @@ local function NormalizeBoundInput(Input)
 	local KeyCode = Input.KeyCode
 	if KeyCode ~= nil and KeyCode ~= Enum.KeyCode.Unknown then
 		local KeyName = KeyCode.Name
+		if KeyName == "F13" then return "MouseButton4" end
+		if KeyName == "F14" then return "MouseButton5" end
 		if KeyName == "Escape" then
 			return "CANCEL"
 		end
@@ -4919,20 +5068,23 @@ end
 BindAPI.Capture = StartBindCapture
 BindAPI.Stop = StopBindCapture
 BindAPI.Normalize = NormalizeBoundInput
+BindAPI.IsCapturing = function() return BindState.Active end
 Root.Bind = BindAPI
 
 --// Frame
 
 local IsShuttingDown = false
 
-local StatusGui, StatusConnection, PreviewSound
-local MenuToggleGui, MenuInputConnection
+local StatusGui, StatusConnection, PreviewSound, SoundPickerGui
+local MenuInputConnection, MenuLocaleConnection
 local function ShutdownHook()
+	if Misc then Misc.Functions:Exit() end
 	if MenuInputConnection then MenuInputConnection:Disconnect() end
-	if MenuToggleGui then MenuToggleGui:Destroy() end
+	if MenuLocaleConnection then MenuLocaleConnection:Disconnect() end
 	if StatusConnection then StatusConnection:Disconnect() end
 	if StatusGui then StatusGui:Destroy() end
 	if PreviewSound then PreviewSound:Destroy() end
+	if SoundPickerGui then SoundPickerGui:Destroy() end
 	if IsShuttingDown then
 		return
 	end
@@ -4998,26 +5150,15 @@ assert(PlayerGui, "PlayerGui is not ready")
 MenuGui.Parent = PlayerGui
 Library.gui_parent = PlayerGui
 MenuGui.Enabled = true
+MenuGui.AutoLocalize = false
 MenuGui.ResetOnSpawn = false
 MenuGui.IgnoreGuiInset = true
 MenuGui.DisplayOrder = 999500
 MenuFrame.AnchorPoint = Vector2.new(0.5, 0.5)
 MenuFrame.Position = UDim2.fromScale(0.5, 0.5)
 MenuFrame.Visible = true
-
-MenuToggleGui = Instance.new("ScreenGui")
-MenuToggleGui.Name = "MaDjugaHook_MenuButton"
-MenuToggleGui.ResetOnSpawn = false
-MenuToggleGui.DisplayOrder = 1000001
-MenuToggleGui.Parent = PlayerGui
-local MenuButton = Instance.new("TextButton")
-MenuButton.Size = UDim2.fromOffset(150, 36)
-MenuButton.Position = UDim2.new(1, -166, 0, 80)
-MenuButton.BackgroundColor3 = Color3.fromRGB(57, 34, 50)
-MenuButton.TextColor3 = Color3.fromRGB(249, 222, 234)
-MenuButton.TextSize = 16
-MenuButton.Text = "MENU [Insert]"
-MenuButton.Parent = MenuToggleGui
+local Viewport = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+MenuFrame.Size = UDim2.fromOffset(math.min(680, Viewport.X - 32), math.min(600, Viewport.Y - 80))
 
 local MenuOpen = true
 local function SetMenuVisible(Visible)
@@ -5025,21 +5166,19 @@ local function SetMenuVisible(Visible)
 	MenuOpen = Visible == true
 	MenuGui.Enabled = true
 	MenuFrame.Visible = MenuOpen
-	MenuButton.Text = MenuOpen and "HIDE MENU [Insert]" or "OPEN MENU [Insert]"
 end
 Root.UI = {
 	Show = function() SetMenuVisible(true) end,
 	Hide = function() SetMenuVisible(false) end,
 	Destroy = function()
 		if MenuInputConnection then MenuInputConnection:Disconnect() end
-		if MenuToggleGui then MenuToggleGui:Destroy() end
+		if MenuLocaleConnection then MenuLocaleConnection:Disconnect() end
 		MenuGui:Destroy()
 	end,
 	IsReady = function()
 		return MenuGui.Parent == PlayerGui and MenuGui.Enabled and MenuFrame.Parent == MenuGui
 	end,
 }
-MenuButton.Activated:Connect(function() SetMenuVisible(not MenuOpen) end)
 MenuInputConnection = UserInputService.InputBegan:Connect(function(Input)
 	if IsShuttingDown or UserInputService:GetFocusedTextBox() or BindState.Active then return end
 	if Input.KeyCode == Enum.KeyCode.Insert or Input.KeyCode == Enum.KeyCode.RightShift then
@@ -5053,19 +5192,19 @@ SetMenuVisible(true)
 --// Tabs
 
 local AimbotTab = MainFrame:CreateTab({
-	Name = "Aimbot"
+	Name = "Аим"
 })
 
 local VisualsTab = MainFrame:CreateTab({
-	Name = "Visuals"
+	Name = "Визуал"
 })
 
 local CrosshairTab = MainFrame:CreateTab({
-	Name = "Crosshair"
+	Name = "Прицел"
 })
 
 local ConfigsTab = MainFrame:CreateTab({
-	Name = "Configs"
+	Name = "Конфиги"
 })
 
 local RivalsTab = nil
@@ -5076,104 +5215,141 @@ if IsRivals and Rivals then
 end
 
 local FunctionsTab = MainFrame:CreateTab({
-	Name = "Functions"
+	Name = "Система"
 })
+
+local MiscTab = MainFrame:CreateTab({ Name = "Misc" })
+local MovementSection = MiscTab:CreateSection({ Name = "Движение" })
+local MovementBinds = MiscTab:CreateSection({ Name = "Клавиши", Side = "Right" })
+local MiscWidgets, MiscBindWidgets = {}, {}
+for _, Spec in ipairs({ {"Speed", "Speed", "Скорость бега"}, {"Fly", "Fly", "Скорость полёта"} }) do
+	local Key, Title, SpeedTitle = Spec[1], Spec[2], Spec[3]
+	local Toggle = MovementSection:AddToggle({
+		Name = Title, Value = Misc.Settings[Key .. "Enabled"],
+		Callback = function(Value)
+			Misc.Settings[Key .. "Enabled"] = Value
+			Misc.Functions:SyncState()
+		end,
+	})
+	MiscWidgets[Key] = Toggle
+	MovementSection:AddSlider({
+		Name = SpeedTitle, Value = Misc.Settings[Key == "Speed" and "Speed" or "FlySpeed"],
+		Min = 1, Max = 150, Decimals = 1,
+		Callback = function(Value) Misc.Settings[Key == "Speed" and "Speed" or "FlySpeed"] = Value end,
+	})
+	local Button
+	Button = MovementBinds:AddButton({
+		Name = Title .. ": " .. (Misc.Settings[Key .. "Key"] ~= "" and Misc.Settings[Key .. "Key"] or "назначить клавишу"),
+		Callback = function()
+		Root.Bind.Capture(function(Name)
+			Misc.Settings[Key .. "Key"] = Name
+			if Button.SetText then Button:SetText(Title .. ": " .. Name) end
+		end)
+	end })
+	MiscBindWidgets[Key] = Button
+	MovementBinds:AddButton({ Name = Title .. ": сбросить клавишу", Callback = function()
+		Misc.Settings[Key .. "Key"] = ""
+		if Button.SetText then Button:SetText(Title .. ": назначить клавишу") end
+	end })
+end
+MovementBinds:AddLabel({ Name = "Полёт: WASD, Space вверх, Ctrl вниз" })
+MovementBinds:AddLabel({ Name = "M4/M5: переназначь на F13/F14 в ПО мыши" })
 
 --// Aimbot Sections
 
 local Values = AimbotTab:CreateSection({
-	Name = "Values"
+	Name = "Основное"
 })
 
 local Checks = AimbotTab:CreateSection({
-	Name = "Checks"
+	Name = "Проверки"
 })
 
 local ThirdPerson = AimbotTab:CreateSection({
-	Name = "Third Person"
+	Name = "От третьего лица"
 })
 
 local AimModes = AimbotTab:CreateSection({
-	Name = "Mouse / Silent Aim / Prediction"
+	Name = "Режим наведения"
 })
 
 local KeybindSection = AimbotTab:CreateSection({
-	Name = "Trigger Bind",
+	Name = "Клавиша аима",
 	Side = "Right"
 })
 
 local FOV_Values = AimbotTab:CreateSection({
-	Name = "Field Of View",
+	Name = "Область наведения",
 	Side = "Right"
 })
 
 local FOV_Appearance = AimbotTab:CreateSection({
-	Name = "FOV Circle Appearance",
+	Name = "Круг FOV",
 	Side = "Right"
 })
 
 --// Visuals Sections
 
 local WallHackChecks = VisualsTab:CreateSection({
-	Name = "Checks"
+	Name = "Проверки"
 })
 
 local ESPSettings = VisualsTab:CreateSection({
-	Name = "ESP Settings"
+	Name = "Подписи ESP"
 })
 
 local BoxesSettings = VisualsTab:CreateSection({
-	Name = "Boxes Settings"
+	Name = "Рамки"
 })
 
 local ChamsSettings = VisualsTab:CreateSection({
-	Name = "Chams Settings"
+	Name = "Подсветка"
 })
 
 local TracersSettings = VisualsTab:CreateSection({
-	Name = "Tracers Settings",
+	Name = "Линии",
 	Side = "Right"
 })
 
 local HeadDotsSettings = VisualsTab:CreateSection({
-	Name = "Head Dots Settings",
+	Name = "Точка головы",
 	Side = "Right"
 })
 
 local HealthBarSettings = VisualsTab:CreateSection({
-	Name = "Health Bar Settings",
+	Name = "Здоровье",
 	Side = "Right"
 })
 
 local AimTargetSettings_UI = VisualsTab:CreateSection({
-	Name = "Aim Target Highlight (цвет игрока под аимом)",
+	Name = "Подсветка цели",
 	Side = "Right"
 })
 
 local SnaplinesSettings_UI = VisualsTab:CreateSection({
-	Name = "Snaplines (линия к цели аима)",
+	Name = "Линия к цели",
 	Side = "Right"
 })
 
 --// Crosshair Sections
 
 local CrosshairSettings = CrosshairTab:CreateSection({
-	Name = "Settings"
+	Name = "Настройки"
 })
 
 local CrosshairSettings_CenterDot = CrosshairTab:CreateSection({
-	Name = "Center Dot Settings",
+	Name = "Центральная точка",
 	Side = "Right"
 })
 
 --// Configs Sections
 
 local ConfigsSection = ConfigsTab:CreateSection({
-	Name = "Configs (сохранение и загрузка)"
+	Name = "Сохранение"
 })
 
 local ConfigsSavedSection = ConfigsTab:CreateSection({
-	Name = "Saved Configs",
+	Name = "Сохранённые конфиги",
 	Side = "Right"
 })
 
@@ -5184,15 +5360,15 @@ local RivalsTargetSection = nil
 local RivalsWeaponSection = nil
 if RivalsTab and Rivals then
 	RivalsWallPenSection = RivalsTab:CreateSection({
-		Name = "Wall Penetration (прострелы сквозь стены)"
+		Name = "Прострелы"
 	})
 
 	RivalsWeaponSection = RivalsTab:CreateSection({
-		Name = "Weapon (разброс, отдача, скорострельность)"
+		Name = "Оружие"
 	})
 
 	RivalsTargetSection = RivalsTab:CreateSection({
-		Name = "Wall Penetration Aim",
+		Name = "Цель прострела",
 		Side = "Right"
 	})
 end
@@ -5200,13 +5376,13 @@ end
 --// Functions Sections
 
 local FunctionsSection = FunctionsTab:CreateSection({
-	Name = "Functions"
+	Name = "Система"
 })
 
 --// Aimbot Values
 
 Values:AddToggle({
-	Name = "Enabled",
+	Name = "Включено",
 	Value = Aimbot.Settings.Enabled,
 	Callback = function(New, Old)
 		Aimbot.Settings.Enabled = New
@@ -5214,7 +5390,7 @@ Values:AddToggle({
 }).Default = Aimbot.Settings.Enabled
 
 Values:AddToggle({
-	Name = "Toggle",
+	Name = "Переключатель",
 	Value = Aimbot.Settings.Toggle,
 	Callback = function(New, Old)
 		Aimbot.Settings.Toggle = New
@@ -5222,7 +5398,7 @@ Values:AddToggle({
 }).Default = Aimbot.Settings.Toggle
 
 Aimbot.Settings.LockPart = Parts[1]; Values:AddDropdown({
-	Name = "Lock Part",
+	Name = "Часть тела",
 	Value = Parts[1],
 	Callback = function(New, Old)
 		Aimbot.Settings.LockPart = New
@@ -5232,7 +5408,7 @@ Aimbot.Settings.LockPart = Parts[1]; Values:AddDropdown({
 }).Default = Parts[1]
 
 Values:AddSlider({
-	Name = "Sensitivity",
+	Name = "Плавность",
 	Value = Aimbot.Settings.Sensitivity,
 	Callback = function(New, Old)
 		Aimbot.Settings.Sensitivity = New
@@ -5245,7 +5421,7 @@ Values:AddSlider({
 --// Aimbot Modes (Mouse Aim / Silent Aim / Prediction)
 
 AimModes:AddToggle({
-	Name = "Mouse Aim (mousemoverel)",
+	Name = "Наведение мышью",
 	Value = Aimbot.Settings.MouseAim,
 	Callback = function(New, Old)
 		Aimbot.Settings.MouseAim = New
@@ -5253,7 +5429,7 @@ AimModes:AddToggle({
 }).Default = Aimbot.Settings.MouseAim
 
 AimModes:AddToggle({
-	Name = "Silent Aim (камера не двигается)",
+	Name = "Silent Aim без движения камеры",
 	Value = Aimbot.Settings.SilentAim,
 	Callback = function(New, Old)
 		Aimbot.Settings.SilentAim = New
@@ -5261,7 +5437,7 @@ AimModes:AddToggle({
 }).Default = Aimbot.Settings.SilentAim
 
 AimModes:AddToggle({
-	Name = "Prediction (упреждение)",
+	Name = "Упреждение",
 	Value = Aimbot.Settings.Prediction,
 	Callback = function(New, Old)
 		Aimbot.Settings.Prediction = New
@@ -5269,7 +5445,7 @@ AimModes:AddToggle({
 }).Default = Aimbot.Settings.Prediction
 
 AimModes:AddSlider({
-	Name = "Prediction Speed (studs/s)",
+	Name = "Скорость пули",
 	Value = Aimbot.Settings.PredictionSpeed,
 	Callback = function(New, Old)
 		Aimbot.Settings.PredictionSpeed = New
@@ -5286,13 +5462,13 @@ local TriggerKeyButton = nil
 local function UpdateTriggerKeyButton()
 	if TriggerKeyButton and TriggerKeyButton.SetText then
 		pcall(function()
-			TriggerKeyButton:SetText("Trigger Key: " .. tostring(Aimbot.Settings.TriggerKey))
+			TriggerKeyButton:SetText("Клавиша: " .. tostring(Aimbot.Settings.TriggerKey))
 		end)
 	end
 end
 
 TriggerKeyButton = KeybindSection:AddButton({
-	Name = "Trigger Key: " .. tostring(Aimbot.Settings.TriggerKey),
+	Name = "Клавиша: " .. tostring(Aimbot.Settings.TriggerKey),
 	Callback = function()
 		Root.Bind.Capture(function(KeyName)
 			Aimbot.Settings.TriggerKey = KeyName
@@ -5302,7 +5478,7 @@ TriggerKeyButton = KeybindSection:AddButton({
 })
 
 KeybindSection:AddButton({
-	Name = "Reset Trigger Key",
+	Name = "Сбросить клавишу",
 	Callback = function()
 		local Success, InputService = pcall(function()
 			return game:GetService("UserInputService")
@@ -5316,10 +5492,18 @@ KeybindSection:AddButton({
 	end
 })
 
+KeybindSection:AddLabel({ Name = "M4/M5: переназначь на F13/F14 в ПО мыши" })
+for _, Side in ipairs({ {"M4", "MouseButton4", "F13"}, {"M5", "MouseButton5", "F14"} }) do
+	KeybindSection:AddButton({ Name = "Назначить " .. Side[1] .. " (" .. Side[3] .. ")", Callback = function()
+		Aimbot.Settings.TriggerKey = Side[2]
+		UpdateTriggerKeyButton()
+	end })
+end
+
 --// Aimbot Checks
 
 Checks:AddToggle({
-	Name = "Team Check",
+	Name = "Проверка команды",
 	Value = Aimbot.Settings.TeamCheck,
 	Callback = function(New, Old)
 		Aimbot.Settings.TeamCheck = New
@@ -5327,7 +5511,7 @@ Checks:AddToggle({
 }).Default = Aimbot.Settings.TeamCheck
 
 Checks:AddToggle({
-	Name = "Wall Check",
+	Name = "Проверка стен",
 	Value = Aimbot.Settings.WallCheck,
 	Callback = function(New, Old)
 		Aimbot.Settings.WallCheck = New
@@ -5335,7 +5519,7 @@ Checks:AddToggle({
 }).Default = Aimbot.Settings.WallCheck
 
 Checks:AddToggle({
-	Name = "Alive Check",
+	Name = "Проверка жизни",
 	Value = Aimbot.Settings.AliveCheck,
 	Callback = function(New, Old)
 		Aimbot.Settings.AliveCheck = New
@@ -5345,7 +5529,7 @@ Checks:AddToggle({
 --// Aimbot ThirdPerson
 
 ThirdPerson:AddToggle({
-	Name = "Enable Third Person",
+	Name = "От третьего лица",
 	Value = Aimbot.Settings.ThirdPerson,
 	Callback = function(New, Old)
 		Aimbot.Settings.ThirdPerson = New
@@ -5353,7 +5537,7 @@ ThirdPerson:AddToggle({
 }).Default = Aimbot.Settings.ThirdPerson
 
 ThirdPerson:AddSlider({
-	Name = "Sensitivity",
+	Name = "Плавность",
 	Value = Aimbot.Settings.ThirdPersonSensitivity,
 	Callback = function(New, Old)
 		Aimbot.Settings.ThirdPersonSensitivity = New
@@ -5366,7 +5550,7 @@ ThirdPerson:AddSlider({
 --// FOV Settings Values
 
 FOV_Values:AddToggle({
-	Name = "Enabled",
+	Name = "Включено",
 	Value = Aimbot.FOVSettings.Enabled,
 	Callback = function(New, Old)
 		Aimbot.FOVSettings.Enabled = New
@@ -5374,7 +5558,7 @@ FOV_Values:AddToggle({
 }).Default = Aimbot.FOVSettings.Enabled
 
 FOV_Values:AddToggle({
-	Name = "Visible",
+	Name = "Показывать",
 	Value = Aimbot.FOVSettings.Visible,
 	Callback = function(New, Old)
 		Aimbot.FOVSettings.Visible = New
@@ -5382,7 +5566,7 @@ FOV_Values:AddToggle({
 }).Default = Aimbot.FOVSettings.Visible
 
 FOV_Values:AddSlider({
-	Name = "Amount",
+	Name = "Радиус",
 	Value = Aimbot.FOVSettings.Amount,
 	Callback = function(New, Old)
 		Aimbot.FOVSettings.Amount = New
@@ -5394,7 +5578,7 @@ FOV_Values:AddSlider({
 --// FOV Settings Appearance
 
 FOV_Appearance:AddToggle({
-	Name = "Filled",
+	Name = "Заливка",
 	Value = Aimbot.FOVSettings.Filled,
 	Callback = function(New, Old)
 		Aimbot.FOVSettings.Filled = New
@@ -5402,7 +5586,7 @@ FOV_Appearance:AddToggle({
 }).Default = Aimbot.FOVSettings.Filled
 
 FOV_Appearance:AddSlider({
-	Name = "Transparency",
+	Name = "Прозрачность",
 	Value = Aimbot.FOVSettings.Transparency,
 	Callback = function(New, Old)
 		Aimbot.FOVSettings.Transparency = New
@@ -5413,7 +5597,7 @@ FOV_Appearance:AddSlider({
 }).Default = Aimbot.FOVSettings.Transparency
 
 FOV_Appearance:AddSlider({
-	Name = "Sides",
+	Name = "Сегменты",
 	Value = Aimbot.FOVSettings.Sides,
 	Callback = function(New, Old)
 		Aimbot.FOVSettings.Sides = New
@@ -5423,7 +5607,7 @@ FOV_Appearance:AddSlider({
 }).Default = Aimbot.FOVSettings.Sides
 
 FOV_Appearance:AddSlider({
-	Name = "Thickness",
+	Name = "Толщина",
 	Value = Aimbot.FOVSettings.Thickness,
 	Callback = function(New, Old)
 		Aimbot.FOVSettings.Thickness = New
@@ -5433,7 +5617,7 @@ FOV_Appearance:AddSlider({
 }).Default = Aimbot.FOVSettings.Thickness
 
 FOV_Appearance:AddColorpicker({
-	Name = "Color",
+	Name = "Цвет",
 	Value = Aimbot.FOVSettings.Color,
 	Callback = function(New, Old)
 		Aimbot.FOVSettings.Color = New
@@ -5441,7 +5625,7 @@ FOV_Appearance:AddColorpicker({
 }).Default = Aimbot.FOVSettings.Color
 
 FOV_Appearance:AddColorpicker({
-	Name = "Locked Color",
+	Name = "Цвет захваченной цели",
 	Value = Aimbot.FOVSettings.LockedColor,
 	Callback = function(New, Old)
 		Aimbot.FOVSettings.LockedColor = New
@@ -5451,7 +5635,7 @@ FOV_Appearance:AddColorpicker({
 --// Wall Hack Settings
 
 WallHackChecks:AddToggle({
-	Name = "Enabled",
+	Name = "Включено",
 	Value = WallHack.Settings.Enabled,
 	Callback = function(New, Old)
 		WallHack.Settings.Enabled = New
@@ -5459,7 +5643,7 @@ WallHackChecks:AddToggle({
 }).Default = WallHack.Settings.Enabled
 
 WallHackChecks:AddToggle({
-	Name = "Team Check",
+	Name = "Проверка команды",
 	Value = WallHack.Settings.TeamCheck,
 	Callback = function(New, Old)
 		WallHack.Settings.TeamCheck = New
@@ -5467,7 +5651,7 @@ WallHackChecks:AddToggle({
 }).Default = WallHack.Settings.TeamCheck
 
 WallHackChecks:AddToggle({
-	Name = "Alive Check",
+	Name = "Проверка жизни",
 	Value = WallHack.Settings.AliveCheck,
 	Callback = function(New, Old)
 		WallHack.Settings.AliveCheck = New
@@ -5477,7 +5661,7 @@ WallHackChecks:AddToggle({
 --// Visuals Settings
 
 ESPSettings:AddToggle({
-	Name = "Enabled",
+	Name = "Включено",
 	Value = WallHack.Visuals.ESPSettings.Enabled,
 	Callback = function(New, Old)
 		WallHack.Visuals.ESPSettings.Enabled = New
@@ -5485,7 +5669,7 @@ ESPSettings:AddToggle({
 }).Default = WallHack.Visuals.ESPSettings.Enabled
 
 ESPSettings:AddToggle({
-	Name = "Outline",
+	Name = "Обводка",
 	Value = WallHack.Visuals.ESPSettings.Outline,
 	Callback = function(New, Old)
 		WallHack.Visuals.ESPSettings.Outline = New
@@ -5493,7 +5677,7 @@ ESPSettings:AddToggle({
 }).Default = WallHack.Visuals.ESPSettings.Outline
 
 ESPSettings:AddToggle({
-	Name = "Display Distance",
+	Name = "Показывать расстояние",
 	Value = WallHack.Visuals.ESPSettings.DisplayDistance,
 	Callback = function(New, Old)
 		WallHack.Visuals.ESPSettings.DisplayDistance = New
@@ -5501,7 +5685,7 @@ ESPSettings:AddToggle({
 }).Default = WallHack.Visuals.ESPSettings.DisplayDistance
 
 ESPSettings:AddToggle({
-	Name = "Display Health",
+	Name = "Показывать здоровье",
 	Value = WallHack.Visuals.ESPSettings.DisplayHealth,
 	Callback = function(New, Old)
 		WallHack.Visuals.ESPSettings.DisplayHealth = New
@@ -5509,7 +5693,7 @@ ESPSettings:AddToggle({
 }).Default = WallHack.Visuals.ESPSettings.DisplayHealth
 
 ESPSettings:AddToggle({
-	Name = "Display Name",
+	Name = "Показывать имя",
 	Value = WallHack.Visuals.ESPSettings.DisplayName,
 	Callback = function(New, Old)
 		WallHack.Visuals.ESPSettings.DisplayName = New
@@ -5517,7 +5701,7 @@ ESPSettings:AddToggle({
 }).Default = WallHack.Visuals.ESPSettings.DisplayName
 
 ESPSettings:AddSlider({
-	Name = "Offset",
+	Name = "Смещение",
 	Value = WallHack.Visuals.ESPSettings.Offset,
 	Callback = function(New, Old)
 		WallHack.Visuals.ESPSettings.Offset = New
@@ -5527,7 +5711,7 @@ ESPSettings:AddSlider({
 }).Default = WallHack.Visuals.ESPSettings.Offset
 
 ESPSettings:AddColorpicker({
-	Name = "Text Color",
+	Name = "Цвет текста",
 	Value = WallHack.Visuals.ESPSettings.TextColor,
 	Callback = function(New, Old)
 		WallHack.Visuals.ESPSettings.TextColor = New
@@ -5535,7 +5719,7 @@ ESPSettings:AddColorpicker({
 }).Default = WallHack.Visuals.ESPSettings.TextColor
 
 ESPSettings:AddColorpicker({
-	Name = "Outline Color",
+	Name = "Цвет обводки",
 	Value = WallHack.Visuals.ESPSettings.OutlineColor,
 	Callback = function(New, Old)
 		WallHack.Visuals.ESPSettings.OutlineColor = New
@@ -5543,7 +5727,7 @@ ESPSettings:AddColorpicker({
 }).Default = WallHack.Visuals.ESPSettings.OutlineColor
 
 ESPSettings:AddSlider({
-	Name = "Text Transparency",
+	Name = "Прозрачность текста",
 	Value = WallHack.Visuals.ESPSettings.TextTransparency,
 	Callback = function(New, Old)
 		WallHack.Visuals.ESPSettings.TextTransparency = New
@@ -5554,7 +5738,7 @@ ESPSettings:AddSlider({
 }).Default = WallHack.Visuals.ESPSettings.TextTransparency
 
 ESPSettings:AddSlider({
-	Name = "Text Size",
+	Name = "Размер текста",
 	Value = WallHack.Visuals.ESPSettings.TextSize,
 	Callback = function(New, Old)
 		WallHack.Visuals.ESPSettings.TextSize = New
@@ -5564,7 +5748,7 @@ ESPSettings:AddSlider({
 }).Default = WallHack.Visuals.ESPSettings.TextSize
 
 ESPSettings:AddDropdown({
-	Name = "Text Font",
+	Name = "Шрифт",
 	Value = WallHack.Visuals.ESPSettings.TextFont,
 	Callback = function(New, Old)
 		WallHack.Visuals.ESPSettings.TextFont = New
@@ -5574,7 +5758,7 @@ ESPSettings:AddDropdown({
 }).Default = WallHack.Visuals.ESPSettings.TextFont
 
 BoxesSettings:AddToggle({
-	Name = "Enabled",
+	Name = "Включено",
 	Value = WallHack.Visuals.BoxSettings.Enabled,
 	Callback = function(New, Old)
 		WallHack.Visuals.BoxSettings.Enabled = New
@@ -5582,7 +5766,7 @@ BoxesSettings:AddToggle({
 }).Default = WallHack.Visuals.BoxSettings.Enabled
 
 BoxesSettings:AddSlider({
-	Name = "Transparency",
+	Name = "Прозрачность",
 	Value = WallHack.Visuals.BoxSettings.Transparency,
 	Callback = function(New, Old)
 		WallHack.Visuals.BoxSettings.Transparency = New
@@ -5593,7 +5777,7 @@ BoxesSettings:AddSlider({
 }).Default = WallHack.Visuals.BoxSettings.Transparency
 
 BoxesSettings:AddSlider({
-	Name = "Thickness",
+	Name = "Толщина",
 	Value = WallHack.Visuals.BoxSettings.Thickness,
 	Callback = function(New, Old)
 		WallHack.Visuals.BoxSettings.Thickness = New
@@ -5603,7 +5787,7 @@ BoxesSettings:AddSlider({
 }).Default = WallHack.Visuals.BoxSettings.Thickness
 
 BoxesSettings:AddSlider({
-	Name = "Scale Increase (For 3D)",
+	Name = "Масштаб 3D",
 	Value = WallHack.Visuals.BoxSettings.Increase,
 	Callback = function(New, Old)
 		WallHack.Visuals.BoxSettings.Increase = New
@@ -5613,7 +5797,7 @@ BoxesSettings:AddSlider({
 }).Default = WallHack.Visuals.BoxSettings.Increase
 
 BoxesSettings:AddColorpicker({
-	Name = "Color",
+	Name = "Цвет",
 	Value = WallHack.Visuals.BoxSettings.Color,
 	Callback = function(New, Old)
 		WallHack.Visuals.BoxSettings.Color = New
@@ -5621,7 +5805,7 @@ BoxesSettings:AddColorpicker({
 }).Default = WallHack.Visuals.BoxSettings.Color
 
 BoxesSettings:AddDropdown({
-	Name = "Type",
+	Name = "Тип",
 	Value = WallHack.Visuals.BoxSettings.Type == 1 and "3D" or "2D",
 	Callback = function(New, Old)
 		WallHack.Visuals.BoxSettings.Type = New == "3D" and 1 or 2
@@ -5631,7 +5815,7 @@ BoxesSettings:AddDropdown({
 }).Default = WallHack.Visuals.BoxSettings.Type == 1 and "3D" or "2D"
 
 BoxesSettings:AddToggle({
-	Name = "Filled (2D Square)",
+	Name = "Заливка 2D",
 	Value = WallHack.Visuals.BoxSettings.Filled,
 	Callback = function(New, Old)
 		WallHack.Visuals.BoxSettings.Filled = New
@@ -5639,7 +5823,7 @@ BoxesSettings:AddToggle({
 }).Default = WallHack.Visuals.BoxSettings.Filled
 
 ChamsSettings:AddToggle({
-	Name = "Enabled",
+	Name = "Включено",
 	Value = WallHack.Visuals.ChamsSettings.Enabled,
 	Callback = function(New, Old)
 		WallHack.Visuals.ChamsSettings.Enabled = New
@@ -5647,7 +5831,7 @@ ChamsSettings:AddToggle({
 }).Default = WallHack.Visuals.ChamsSettings.Enabled
 
 ChamsSettings:AddToggle({
-	Name = "Filled",
+	Name = "Заливка",
 	Value = WallHack.Visuals.ChamsSettings.Filled,
 	Callback = function(New, Old)
 		WallHack.Visuals.ChamsSettings.Filled = New
@@ -5655,7 +5839,7 @@ ChamsSettings:AddToggle({
 }).Default = WallHack.Visuals.ChamsSettings.Filled
 
 ChamsSettings:AddToggle({
-	Name = "Entire Body (For R15 Rigs)",
+	Name = "Всё тело R15",
 	Value = WallHack.Visuals.ChamsSettings.EntireBody,
 	Callback = function(New, Old)
 		WallHack.Visuals.ChamsSettings.EntireBody = New
@@ -5663,7 +5847,7 @@ ChamsSettings:AddToggle({
 }).Default = WallHack.Visuals.ChamsSettings.EntireBody
 
 ChamsSettings:AddSlider({
-	Name = "Transparency",
+	Name = "Прозрачность",
 	Value = WallHack.Visuals.ChamsSettings.Transparency,
 	Callback = function(New, Old)
 		WallHack.Visuals.ChamsSettings.Transparency = New
@@ -5674,7 +5858,7 @@ ChamsSettings:AddSlider({
 }).Default = WallHack.Visuals.ChamsSettings.Transparency
 
 ChamsSettings:AddSlider({
-	Name = "Thickness",
+	Name = "Толщина",
 	Value = WallHack.Visuals.ChamsSettings.Thickness,
 	Callback = function(New, Old)
 		WallHack.Visuals.ChamsSettings.Thickness = New
@@ -5684,7 +5868,7 @@ ChamsSettings:AddSlider({
 }).Default = WallHack.Visuals.ChamsSettings.Thickness
 
 ChamsSettings:AddColorpicker({
-	Name = "Color",
+	Name = "Цвет",
 	Value = WallHack.Visuals.ChamsSettings.Color,
 	Callback = function(New, Old)
 		WallHack.Visuals.ChamsSettings.Color = New
@@ -5692,7 +5876,7 @@ ChamsSettings:AddColorpicker({
 }).Default = WallHack.Visuals.ChamsSettings.Color
 
 TracersSettings:AddToggle({
-	Name = "Enabled",
+	Name = "Включено",
 	Value = WallHack.Visuals.TracersSettings.Enabled,
 	Callback = function(New, Old)
 		WallHack.Visuals.TracersSettings.Enabled = New
@@ -5700,7 +5884,7 @@ TracersSettings:AddToggle({
 }).Default = WallHack.Visuals.TracersSettings.Enabled
 
 TracersSettings:AddSlider({
-	Name = "Transparency",
+	Name = "Прозрачность",
 	Value = WallHack.Visuals.TracersSettings.Transparency,
 	Callback = function(New, Old)
 		WallHack.Visuals.TracersSettings.Transparency = New
@@ -5711,7 +5895,7 @@ TracersSettings:AddSlider({
 }).Default = WallHack.Visuals.TracersSettings.Transparency
 
 TracersSettings:AddSlider({
-	Name = "Thickness",
+	Name = "Толщина",
 	Value = WallHack.Visuals.TracersSettings.Thickness,
 	Callback = function(New, Old)
 		WallHack.Visuals.TracersSettings.Thickness = New
@@ -5721,7 +5905,7 @@ TracersSettings:AddSlider({
 }).Default = WallHack.Visuals.TracersSettings.Thickness
 
 TracersSettings:AddColorpicker({
-	Name = "Color",
+	Name = "Цвет",
 	Value = WallHack.Visuals.TracersSettings.Color,
 	Callback = function(New, Old)
 		WallHack.Visuals.TracersSettings.Color = New
@@ -5729,7 +5913,7 @@ TracersSettings:AddColorpicker({
 }).Default = WallHack.Visuals.TracersSettings.Color
 
 TracersSettings:AddDropdown({
-	Name = "Start From",
+	Name = "Начало линии",
 	Value = TracersType[WallHack.Visuals.TracersSettings.Type],
 	Callback = function(New, Old)
 		WallHack.Visuals.TracersSettings.Type = tablefind(TracersType, New)
@@ -5739,7 +5923,7 @@ TracersSettings:AddDropdown({
 }).Default = TracersType[WallHack.Visuals.TracersSettings.Type]
 
 HeadDotsSettings:AddToggle({
-	Name = "Enabled",
+	Name = "Включено",
 	Value = WallHack.Visuals.HeadDotSettings.Enabled,
 	Callback = function(New, Old)
 		WallHack.Visuals.HeadDotSettings.Enabled = New
@@ -5747,7 +5931,7 @@ HeadDotsSettings:AddToggle({
 }).Default = WallHack.Visuals.HeadDotSettings.Enabled
 
 HeadDotsSettings:AddToggle({
-	Name = "Filled",
+	Name = "Заливка",
 	Value = WallHack.Visuals.HeadDotSettings.Filled,
 	Callback = function(New, Old)
 		WallHack.Visuals.HeadDotSettings.Filled = New
@@ -5755,7 +5939,7 @@ HeadDotsSettings:AddToggle({
 }).Default = WallHack.Visuals.HeadDotSettings.Filled
 
 HeadDotsSettings:AddSlider({
-	Name = "Transparency",
+	Name = "Прозрачность",
 	Value = WallHack.Visuals.HeadDotSettings.Transparency,
 	Callback = function(New, Old)
 		WallHack.Visuals.HeadDotSettings.Transparency = New
@@ -5766,7 +5950,7 @@ HeadDotsSettings:AddSlider({
 }).Default = WallHack.Visuals.HeadDotSettings.Transparency
 
 HeadDotsSettings:AddSlider({
-	Name = "Thickness",
+	Name = "Толщина",
 	Value = WallHack.Visuals.HeadDotSettings.Thickness,
 	Callback = function(New, Old)
 		WallHack.Visuals.HeadDotSettings.Thickness = New
@@ -5776,7 +5960,7 @@ HeadDotsSettings:AddSlider({
 }).Default = WallHack.Visuals.HeadDotSettings.Thickness
 
 HeadDotsSettings:AddSlider({
-	Name = "Sides",
+	Name = "Сегменты",
 	Value = WallHack.Visuals.HeadDotSettings.Sides,
 	Callback = function(New, Old)
 		WallHack.Visuals.HeadDotSettings.Sides = New
@@ -5786,7 +5970,7 @@ HeadDotsSettings:AddSlider({
 }).Default = WallHack.Visuals.HeadDotSettings.Sides
 
 HeadDotsSettings:AddColorpicker({
-	Name = "Color",
+	Name = "Цвет",
 	Value = WallHack.Visuals.HeadDotSettings.Color,
 	Callback = function(New, Old)
 		WallHack.Visuals.HeadDotSettings.Color = New
@@ -5794,7 +5978,7 @@ HeadDotsSettings:AddColorpicker({
 }).Default = WallHack.Visuals.HeadDotSettings.Color
 
 HealthBarSettings:AddToggle({
-	Name = "Enabled",
+	Name = "Включено",
 	Value = WallHack.Visuals.HealthBarSettings.Enabled,
 	Callback = function(New, Old)
 		WallHack.Visuals.HealthBarSettings.Enabled = New
@@ -5802,7 +5986,7 @@ HealthBarSettings:AddToggle({
 }).Default = WallHack.Visuals.HealthBarSettings.Enabled
 
 HealthBarSettings:AddDropdown({
-	Name = "Position",
+	Name = "Положение",
 	Value = WallHack.Visuals.HealthBarSettings.Type == 1 and "Top" or WallHack.Visuals.HealthBarSettings.Type == 2 and "Bottom" or WallHack.Visuals.HealthBarSettings.Type == 3 and "Left" or "Right",
 	Callback = function(New, Old)
 		WallHack.Visuals.HealthBarSettings.Type = New == "Top" and 1 or New == "Bottom" and 2 or New == "Left" and 3 or 4
@@ -5812,7 +5996,7 @@ HealthBarSettings:AddDropdown({
 }).Default = WallHack.Visuals.HealthBarSettings.Type == 1 and "Top" or WallHack.Visuals.HealthBarSettings.Type == 2 and "Bottom" or WallHack.Visuals.HealthBarSettings.Type == 3 and "Left" or "Right"
 
 HealthBarSettings:AddSlider({
-	Name = "Transparency",
+	Name = "Прозрачность",
 	Value = WallHack.Visuals.HealthBarSettings.Transparency,
 	Callback = function(New, Old)
 		WallHack.Visuals.HealthBarSettings.Transparency = New
@@ -5823,7 +6007,7 @@ HealthBarSettings:AddSlider({
 }).Default = WallHack.Visuals.HealthBarSettings.Transparency
 
 HealthBarSettings:AddSlider({
-	Name = "Size",
+	Name = "Размер",
 	Value = WallHack.Visuals.HealthBarSettings.Size,
 	Callback = function(New, Old)
 		WallHack.Visuals.HealthBarSettings.Size = New
@@ -5833,7 +6017,7 @@ HealthBarSettings:AddSlider({
 }).Default = WallHack.Visuals.HealthBarSettings.Size
 
 HealthBarSettings:AddSlider({
-	Name = "Blue",
+	Name = "Синий",
 	Value = WallHack.Visuals.HealthBarSettings.Blue,
 	Callback = function(New, Old)
 		WallHack.Visuals.HealthBarSettings.Blue = New
@@ -5843,7 +6027,7 @@ HealthBarSettings:AddSlider({
 }).Default = WallHack.Visuals.HealthBarSettings.Blue
 
 HealthBarSettings:AddSlider({
-	Name = "Offset",
+	Name = "Смещение",
 	Value = WallHack.Visuals.HealthBarSettings.Offset,
 	Callback = function(New, Old)
 		WallHack.Visuals.HealthBarSettings.Offset = New
@@ -5853,7 +6037,7 @@ HealthBarSettings:AddSlider({
 }).Default = WallHack.Visuals.HealthBarSettings.Offset
 
 HealthBarSettings:AddColorpicker({
-	Name = "Outline Color",
+	Name = "Цвет обводки",
 	Value = WallHack.Visuals.HealthBarSettings.OutlineColor,
 	Callback = function(New, Old)
 		WallHack.Visuals.HealthBarSettings.OutlineColor = New
@@ -5864,7 +6048,7 @@ HealthBarSettings:AddColorpicker({
 
 if WallHack.Visuals.AimTargetSettings then
 	AimTargetSettings_UI:AddToggle({
-		Name = "Enabled",
+		Name = "Включено",
 		Value = WallHack.Visuals.AimTargetSettings.Enabled,
 		Callback = function(New, Old)
 			if WallHack.Visuals.AimTargetSettings then
@@ -5874,7 +6058,7 @@ if WallHack.Visuals.AimTargetSettings then
 	}).Default = WallHack.Visuals.AimTargetSettings.Enabled
 
 	AimTargetSettings_UI:AddColorpicker({
-		Name = "Target Color",
+		Name = "Цвет цели",
 		Value = WallHack.Visuals.AimTargetSettings.Color,
 		Callback = function(New, Old)
 			if WallHack.Visuals.AimTargetSettings then
@@ -5888,7 +6072,7 @@ end
 
 if WallHack.Visuals.SnaplinesSettings then
 	SnaplinesSettings_UI:AddToggle({
-		Name = "Enabled",
+		Name = "Включено",
 		Value = WallHack.Visuals.SnaplinesSettings.Enabled,
 		Callback = function(New, Old)
 			if WallHack.Visuals.SnaplinesSettings then
@@ -5898,7 +6082,7 @@ if WallHack.Visuals.SnaplinesSettings then
 	}).Default = WallHack.Visuals.SnaplinesSettings.Enabled
 
 	SnaplinesSettings_UI:AddColorpicker({
-		Name = "Color",
+		Name = "Цвет",
 		Value = WallHack.Visuals.SnaplinesSettings.Color,
 		Callback = function(New, Old)
 			if WallHack.Visuals.SnaplinesSettings then
@@ -5908,7 +6092,7 @@ if WallHack.Visuals.SnaplinesSettings then
 	}).Default = WallHack.Visuals.SnaplinesSettings.Color
 
 	SnaplinesSettings_UI:AddSlider({
-		Name = "Transparency",
+		Name = "Прозрачность",
 		Value = WallHack.Visuals.SnaplinesSettings.Transparency,
 		Callback = function(New, Old)
 			if WallHack.Visuals.SnaplinesSettings then
@@ -5921,7 +6105,7 @@ if WallHack.Visuals.SnaplinesSettings then
 	}).Default = WallHack.Visuals.SnaplinesSettings.Transparency
 
 	SnaplinesSettings_UI:AddSlider({
-		Name = "Thickness",
+		Name = "Толщина",
 		Value = WallHack.Visuals.SnaplinesSettings.Thickness,
 		Callback = function(New, Old)
 			if WallHack.Visuals.SnaplinesSettings then
@@ -5933,7 +6117,7 @@ if WallHack.Visuals.SnaplinesSettings then
 	}).Default = WallHack.Visuals.SnaplinesSettings.Thickness
 
 	SnaplinesSettings_UI:AddDropdown({
-		Name = "Start From",
+		Name = "Начало линии",
 		Value = TracersType[WallHack.Visuals.SnaplinesSettings.Type],
 		Callback = function(New, Old)
 			if WallHack.Visuals.SnaplinesSettings then
@@ -5948,7 +6132,7 @@ end
 --// Crosshair Settings
 
 CrosshairSettings:AddToggle({
-	Name = "Mouse Cursor",
+	Name = "Курсор мыши",
 	Value = UserInputService.MouseIconEnabled,
 	Callback = function(New, Old)
 		UserInputService.MouseIconEnabled = New
@@ -5956,7 +6140,7 @@ CrosshairSettings:AddToggle({
 }).Default = UserInputService.MouseIconEnabled
 
 CrosshairSettings:AddToggle({
-	Name = "Enabled",
+	Name = "Включено",
 	Value = WallHack.Crosshair.Settings.Enabled,
 	Callback = function(New, Old)
 		WallHack.Crosshair.Settings.Enabled = New
@@ -5964,7 +6148,7 @@ CrosshairSettings:AddToggle({
 }).Default = WallHack.Crosshair.Settings.Enabled
 
 CrosshairSettings:AddColorpicker({
-	Name = "Color",
+	Name = "Цвет",
 	Value = WallHack.Crosshair.Settings.Color,
 	Callback = function(New, Old)
 		WallHack.Crosshair.Settings.Color = New
@@ -5972,7 +6156,7 @@ CrosshairSettings:AddColorpicker({
 }).Default = WallHack.Crosshair.Settings.Color
 
 CrosshairSettings:AddSlider({
-	Name = "Transparency",
+	Name = "Прозрачность",
 	Value = WallHack.Crosshair.Settings.Transparency,
 	Callback = function(New, Old)
 		WallHack.Crosshair.Settings.Transparency = New
@@ -5983,7 +6167,7 @@ CrosshairSettings:AddSlider({
 }).Default = WallHack.Crosshair.Settings.Transparency
 
 CrosshairSettings:AddSlider({
-	Name = "Size",
+	Name = "Размер",
 	Value = WallHack.Crosshair.Settings.Size,
 	Callback = function(New, Old)
 		WallHack.Crosshair.Settings.Size = New
@@ -5993,7 +6177,7 @@ CrosshairSettings:AddSlider({
 }).Default = WallHack.Crosshair.Settings.Size
 
 CrosshairSettings:AddSlider({
-	Name = "Thickness",
+	Name = "Толщина",
 	Value = WallHack.Crosshair.Settings.Thickness,
 	Callback = function(New, Old)
 		WallHack.Crosshair.Settings.Thickness = New
@@ -6003,7 +6187,7 @@ CrosshairSettings:AddSlider({
 }).Default = WallHack.Crosshair.Settings.Thickness
 
 CrosshairSettings:AddSlider({
-	Name = "Gap Size",
+	Name = "Зазор",
 	Value = WallHack.Crosshair.Settings.GapSize,
 	Callback = function(New, Old)
 		WallHack.Crosshair.Settings.GapSize = New
@@ -6013,7 +6197,7 @@ CrosshairSettings:AddSlider({
 }).Default = WallHack.Crosshair.Settings.GapSize
 
 CrosshairSettings:AddSlider({
-	Name = "Rotation (Degrees)",
+	Name = "Поворот в градусах",
 	Value = WallHack.Crosshair.Settings.Rotation,
 	Callback = function(New, Old)
 		WallHack.Crosshair.Settings.Rotation = New
@@ -6023,7 +6207,7 @@ CrosshairSettings:AddSlider({
 }).Default = WallHack.Crosshair.Settings.Rotation
 
 CrosshairSettings:AddDropdown({
-	Name = "Position",
+	Name = "Положение",
 	Value = WallHack.Crosshair.Settings.Type == 1 and "Mouse" or "Center",
 	Callback = function(New, Old)
 		WallHack.Crosshair.Settings.Type = New == "Mouse" and 1 or 2
@@ -6033,7 +6217,7 @@ CrosshairSettings:AddDropdown({
 }).Default = WallHack.Crosshair.Settings.Type == 1 and "Mouse" or "Center"
 
 CrosshairSettings_CenterDot:AddToggle({
-	Name = "Center Dot",
+	Name = "Точка в центре",
 	Value = WallHack.Crosshair.Settings.CenterDot,
 	Callback = function(New, Old)
 		WallHack.Crosshair.Settings.CenterDot = New
@@ -6041,7 +6225,7 @@ CrosshairSettings_CenterDot:AddToggle({
 }).Default = WallHack.Crosshair.Settings.CenterDot
 
 CrosshairSettings_CenterDot:AddColorpicker({
-	Name = "Center Dot Color",
+	Name = "Цвет точки",
 	Value = WallHack.Crosshair.Settings.CenterDotColor,
 	Callback = function(New, Old)
 		WallHack.Crosshair.Settings.CenterDotColor = New
@@ -6049,7 +6233,7 @@ CrosshairSettings_CenterDot:AddColorpicker({
 }).Default = WallHack.Crosshair.Settings.CenterDotColor
 
 CrosshairSettings_CenterDot:AddSlider({
-	Name = "Center Dot Size",
+	Name = "Размер точки",
 	Value = WallHack.Crosshair.Settings.CenterDotSize,
 	Callback = function(New, Old)
 		WallHack.Crosshair.Settings.CenterDotSize = New
@@ -6059,7 +6243,7 @@ CrosshairSettings_CenterDot:AddSlider({
 }).Default = WallHack.Crosshair.Settings.CenterDotSize
 
 CrosshairSettings_CenterDot:AddSlider({
-	Name = "Center Dot Transparency",
+	Name = "Прозрачность точки",
 	Value = WallHack.Crosshair.Settings.CenterDotTransparency,
 	Callback = function(New, Old)
 		WallHack.Crosshair.Settings.CenterDotTransparency = New
@@ -6070,7 +6254,7 @@ CrosshairSettings_CenterDot:AddSlider({
 }).Default = WallHack.Crosshair.Settings.CenterDotTransparency
 
 CrosshairSettings_CenterDot:AddToggle({
-	Name = "Center Dot Filled",
+	Name = "Заливка точки",
 	Value = WallHack.Crosshair.Settings.CenterDotFilled,
 	Callback = function(New, Old)
 		WallHack.Crosshair.Settings.CenterDotFilled = New
@@ -6087,7 +6271,7 @@ if Rivals and RivalsWallPenSection and RivalsTargetSection and RivalsWeaponSecti
 	end
 
 	RivalsTargetSection:AddToggle({
-		Name = "Wall Penetration (прострелы сквозь стены)",
+		Name = "Прострелы",
 		Value = Rivals.Settings.WallPenetration,
 		Callback = function(New, Old)
 			Rivals.Settings.WallPenetration = New
@@ -6096,7 +6280,7 @@ if Rivals and RivalsWallPenSection and RivalsTargetSection and RivalsWeaponSecti
 	}).Default = Rivals.Settings.WallPenetration
 
 	RivalsWallPenSection:AddToggle({
-		Name = "Team Check",
+		Name = "Проверка команды",
 		Value = Rivals.Settings.WallPenetrationTeamCheck,
 		Callback = function(New, Old)
 			Rivals.Settings.WallPenetrationTeamCheck = New
@@ -6104,7 +6288,7 @@ if Rivals and RivalsWallPenSection and RivalsTargetSection and RivalsWeaponSecti
 	}).Default = Rivals.Settings.WallPenetrationTeamCheck
 
 	RivalsWallPenSection:AddToggle({
-		Name = "Sticky Target",
+		Name = "Удерживать цель",
 		Value = Rivals.Settings.WallPenetrationSticky,
 		Callback = function(New, Old)
 			Rivals.Settings.WallPenetrationSticky = New
@@ -6112,7 +6296,7 @@ if Rivals and RivalsWallPenSection and RivalsTargetSection and RivalsWeaponSecti
 	}).Default = Rivals.Settings.WallPenetrationSticky
 
 	RivalsWallPenSection:AddToggle({
-		Name = "Desync (позиционный трюк)",
+		Name = "Позиционный desync",
 		Value = Rivals.Settings.WallPenetrationDesync,
 		Callback = function(New, Old)
 			Rivals.Settings.WallPenetrationDesync = New
@@ -6121,7 +6305,7 @@ if Rivals and RivalsWallPenSection and RivalsTargetSection and RivalsWeaponSecti
 	}).Default = Rivals.Settings.WallPenetrationDesync
 
 	RivalsTargetSection:AddSlider({
-		Name = "Hit Chance (%)",
+		Name = "Вероятность попадания, %",
 		Value = Rivals.Settings.WallPenetrationChance,
 		Callback = function(New, Old)
 			Rivals.Settings.WallPenetrationChance = New
@@ -6143,7 +6327,7 @@ if Rivals and RivalsWallPenSection and RivalsTargetSection and RivalsWeaponSecti
 	}).Default = Rivals.Settings.WallPenetrationFOV
 
 	RivalsTargetSection:AddSlider({
-		Name = "Max Distance",
+		Name = "Макс. расстояние",
 		Value = Rivals.Settings.WallPenetrationMaxDistance,
 		Callback = function(New, Old)
 			Rivals.Settings.WallPenetrationMaxDistance = New
@@ -6154,7 +6338,7 @@ if Rivals and RivalsWallPenSection and RivalsTargetSection and RivalsWeaponSecti
 	}).Default = Rivals.Settings.WallPenetrationMaxDistance
 
 	RivalsTargetSection:AddDropdown({
-		Name = "Aim Part",
+		Name = "Часть тела",
 		Value = Rivals.Settings.WallPenetrationAimPart,
 		Callback = function(New, Old)
 			Rivals.Settings.WallPenetrationAimPart = New
@@ -6165,7 +6349,7 @@ if Rivals and RivalsWallPenSection and RivalsTargetSection and RivalsWeaponSecti
 
 	-- Разброс оружия: 0 = полностью убрать, 1 = как в игре (по умолчанию)
 	RivalsWeaponSection:AddSlider({
-		Name = "Spread Multiplier (разброс: 0 = нет, 1 = обычный)",
+		Name = "Разброс: 0 нет, 1 обычный",
 		Value = Rivals.Settings.SpreadMultiplier,
 		Callback = function(New, Old)
 			Rivals.Settings.SpreadMultiplier = New
@@ -6178,7 +6362,7 @@ if Rivals and RivalsWallPenSection and RivalsTargetSection and RivalsWeaponSecti
 
 	-- Отдача оружия: 0 = полностью убрать, 1 = как в игре (по умолчанию)
 	RivalsWeaponSection:AddSlider({
-		Name = "Recoil Multiplier (отдача: 0 = нет, 1 = обычная)",
+		Name = "Отдача: 0 нет, 1 обычная",
 		Value = Rivals.Settings.RecoilMultiplier,
 		Callback = function(New, Old)
 			Rivals.Settings.RecoilMultiplier = New
@@ -6191,7 +6375,7 @@ if Rivals and RivalsWallPenSection and RivalsTargetSection and RivalsWeaponSecti
 
 	-- Скорострельность: 1 = как в игре, 5 = стрелять в 5 раз быстрее
 	RivalsWeaponSection:AddSlider({
-		Name = "Fire Rate Multiplier (скорострельность: 1 = обычная, 5 = x5)",
+		Name = "Темп стрельбы: 1 обычный, 5 x5",
 		Value = Rivals.Settings.FireRateMultiplier or 1,
 		Callback = function(New, Old)
 			Rivals.Settings.FireRateMultiplier = New
@@ -6236,7 +6420,7 @@ local function RefreshConfigList()
 
 	for _, Name in ipairs(List) do
 		local Button = ConfigsSavedSection:AddButton({
-			Name = "Load: " .. Name,
+			Name = "Загрузить: " .. Name,
 			Callback = function()
 				if Configs.Functions:Load(Name) then
 					ConfigNameValue = Name
@@ -6257,7 +6441,7 @@ local function RefreshConfigList()
 end
 
 ConfigNameBox = ConfigsSection:AddTextbox({
-	Name = "Config Name",
+	Name = "Имя конфига",
 	Value = ConfigNameValue,
 	Callback = function(New, Old)
 		ConfigNameValue = tostring(New or "")
@@ -6268,7 +6452,7 @@ if ConfigNameBox then
 end
 
 ConfigsSection:AddButton({
-	Name = "Save Config",
+	Name = "Сохранить конфиг",
 	Callback = function()
 		if Configs and Configs.Functions then
 			Configs.Functions:Save(ConfigNameValue)
@@ -6278,7 +6462,7 @@ ConfigsSection:AddButton({
 })
 
 ConfigsSection:AddButton({
-	Name = "Load Config",
+	Name = "Загрузить конфиг",
 	Callback = function()
 		if Configs and Configs.Functions then
 			if Configs.Functions:Load(ConfigNameValue) then
@@ -6292,7 +6476,7 @@ ConfigsSection:AddButton({
 })
 
 ConfigsSection:AddButton({
-	Name = "Delete Config",
+	Name = "Удалить конфиг",
 	Callback = function()
 		if Configs and Configs.Functions then
 			Configs.Functions:Delete(ConfigNameValue)
@@ -6302,7 +6486,7 @@ ConfigsSection:AddButton({
 })
 
 ConfigsSection:AddButton({
-	Name = "Save Autosave Now",
+	Name = "Сохранить сейчас",
 	Callback = function()
 		if Configs and Configs.Functions then
 			Configs.Functions:SaveAutoNow()
@@ -6311,7 +6495,7 @@ ConfigsSection:AddButton({
 })
 
 ConfigsSection:AddButton({
-	Name = "Refresh List",
+	Name = "Обновить список",
 	Callback = function()
 		RefreshConfigList()
 	end
@@ -6390,14 +6574,14 @@ do
 			end
 		end)
 		FunctionsSection:AddToggle({
-			Name = "Show watermark", Value = true,
+			Name = "Показывать подпись", Value = true,
 			Callback = function(value)
 				brand.Visible = value
 				details.Visible = value
 			end
 		})
 		FunctionsSection:AddToggle({
-			Name = "Show active keybind", Value = true,
+			Name = "Показывать активный бинд", Value = true,
 			Callback = function(value) showBinds = value end
 		})
 	end
@@ -6408,7 +6592,7 @@ do
 	local preferences = "MaDjugaHook/sound-choices.json"
 	local json = game:GetService("HttpService")
 	local choices = {}
-	local section = FunctionsTab:CreateSection({ Name = "Sounds" })
+	local section = FunctionsTab:CreateSection({ Name = "Звуки" })
 
 	local function prepareFolder()
 		if type(makefolder) == "function" then
@@ -6434,7 +6618,7 @@ do
 			if ok and type(value) == "string" then uri = value end
 		end
 		if not uri then
-			Notify("Sounds", "Select an audio file or enter a Roblox audio ID.", 4)
+			Notify("Звуки", "Выбери аудиофайл или укажи Roblox audio ID.", 4)
 			return
 		end
 		if not PreviewSound then
@@ -6480,13 +6664,23 @@ do
 	end
 
 	local function close()
-		if picker then picker:Destroy() end
-		picker = nil
+		if SoundPickerGui then SoundPickerGui:Destroy() end
+		SoundPickerGui, picker = nil, nil
 	end
 
 	local function show()
 		close()
-		if not StatusGui then return end
+		local PlayerGui = game:GetService("Players").LocalPlayer:FindFirstChildOfClass("PlayerGui")
+		if not PlayerGui then
+			Notify("Звуки", "PlayerGui ещё не готов", 5)
+			return
+		end
+		SoundPickerGui = Instance.new("ScreenGui")
+		SoundPickerGui.Name = "MaDjugaHook_SoundPicker"
+		SoundPickerGui.ResetOnSpawn = false
+		SoundPickerGui.DisplayOrder = 1000002
+		SoundPickerGui.Parent = PlayerGui
+		SoundPickerGui.AutoLocalize = false
 		picker = Instance.new("Frame")
 		picker.AnchorPoint = Vector2.new(0.5, 0.5)
 		picker.Position = UDim2.fromScale(0.5, 0.5)
@@ -6494,12 +6688,12 @@ do
 		local limit = Instance.new("UISizeConstraint", picker)
 		limit.MaxSize = Vector2.new(420, 360)
 		picker.BackgroundColor3 = Color3.fromRGB(30, 20, 29)
-		picker.Parent = StatusGui
+		picker.Parent = SoundPickerGui
 		local heading = button(picker, selectedTitle .. "    ×", close)
 		heading.Position = UDim2.fromOffset(4, 4)
 		local list = Instance.new("ScrollingFrame", picker)
 		list.Position = UDim2.fromOffset(4, 38)
-		list.Size = UDim2.new(1, -8, 1, -78)
+		list.Size = UDim2.new(1, -8, 1, -114)
 		list.CanvasSize = UDim2.new()
 		list.AutomaticCanvasSize = Enum.AutomaticSize.Y
 		list.BackgroundTransparency = 1
@@ -6512,7 +6706,7 @@ do
 			message.BackgroundTransparency = 1
 			message.TextColor3 = heading.TextColor3
 			message.TextWrapped = true
-			message.Text = scanError and "Cannot read workspace/MaDjugaHook/sounds" or "Add MP3, WAV or OGG files to workspace/MaDjugaHook/sounds, then press Refresh."
+			message.Text = scanError and "Не удалось прочитать workspace/MaDjugaHook/sounds" or "Добавь MP3, WAV или OGG в workspace/MaDjugaHook/sounds и нажми «Обновить»."
 		end
 		for _, name in ipairs(files) do
 			button(list, (choices[selectedSlot] == name and "✓ " or "") .. name, function()
@@ -6520,14 +6714,24 @@ do
 					choices[selectedSlot] = name
 					if type(writefile) == "function" then
 						local ok = pcall(function() writefile(preferences, json:JSONEncode(choices)) end)
-						if not ok then Notify("Sounds", "Could not save sound choices.", 4) end
+						if not ok then Notify("Звуки", "Не удалось сохранить выбор звуков.", 4) end
 					end
 					close()
 				end
 				preview(name)
 			end)
 		end
-		local reload = button(picker, "Refresh", function() refresh() show() end)
+		local copy = button(picker, "Скопировать путь к папке", function()
+			local Path = "workspace/" .. folder
+			if type(setclipboard) == "function" then
+				local Ok = pcall(setclipboard, Path)
+				Notify("Звуки", Ok and ("Путь скопирован: " .. Path) or Path, 6)
+			else
+				Notify("Звуки", Path, 6)
+			end
+		end)
+		copy.Position = UDim2.new(0, 4, 1, -70)
+		local reload = button(picker, "Обновить", function() refresh() show() end)
 		reload.Position = UDim2.new(0, 4, 1, -34)
 	end
 
@@ -6537,26 +6741,34 @@ do
 		show()
 	end
 
-	section:AddButton({ Name = "Open sounds folder", Callback = function()
-		browse(nil, "Sounds folder")
-		if type(openfolder) == "function" then pcall(openfolder, folder) end
+	section:AddButton({ Name = "Открыть папку звуков", Callback = function()
+		browse(nil, "Папка звуков")
+		if type(openfolder) == "function" then
+			local Ok, Result = pcall(openfolder, folder)
+			if not Ok or Result == false then
+				Notify("Звуки", "Проводник не открылся. Список файлов открыт в меню; workspace/" .. folder, 7)
+			end
+		else
+			Notify("Звуки", "Экзекутор не поддерживает открытие Проводника. Файлы: workspace/" .. folder, 7)
+		end
 	end })
-	section:AddButton({ Name = "Refresh", Callback = function()
-		browse(selectedSlot, selectedTitle or "Sounds folder")
+	section:AddButton({ Name = "Обновить", Callback = function()
+		browse(selectedSlot, selectedTitle or "Папка звуков")
 	end })
 	local function addChoice(key, title)
-		section:AddButton({ Name = "Choose " .. title, Callback = function() browse(key, title) end })
+		section:AddButton({ Name = "Выбрать: " .. title, Callback = function() browse(key, title) end })
 	end
-	addChoice("head", "Headshot")
-	addChoice("body", "Body hit")
-	addChoice("kill", "Kill")
+	addChoice("head", "В голову")
+	addChoice("body", "В тело")
+	addChoice("kill", "Убийство")
 end
 
 --// Functions / Functions
 
 FunctionsSection:AddButton({
-	Name = "Reset Settings",
+	Name = "Сбросить настройки",
 	Callback = function()
+		Misc.Functions:ResetSettings()
 		Aimbot.Functions:ResetSettings()
 		WallHack.Functions:ResetSettings()
 		if Rivals and Rivals.Functions then
@@ -6568,7 +6780,7 @@ FunctionsSection:AddButton({
 })
 
 FunctionsSection:AddButton({
-	Name = "Restart",
+	Name = "Перезапустить",
 	Callback = function()
 		Aimbot.Functions:Restart()
 		WallHack.Functions:Restart()
@@ -6579,12 +6791,12 @@ FunctionsSection:AddButton({
 })
 
 FunctionsSection:AddButton({
-	Name = "Exit",
+	Name = "Выгрузить",
 	Callback = Library.Unload,
 })
 
 FunctionsSection:AddButton({
-	Name = "Copy Script Page",
+	Name = "Скопировать страницу скрипта",
 	Callback = function()
 		setclipboard("https://github.com/jonnypups/fallen-ext")
 	end
@@ -6595,6 +6807,14 @@ FunctionsSection:AddButton({
 if Root then
 	Root.SyncUI = function()
 		UpdateTriggerKeyButton()
+		for Key, Widget in pairs(MiscWidgets) do
+			if Widget.Set then Widget:Set(Misc.Settings[Key .. "Enabled"]) end
+			local Button = MiscBindWidgets[Key]
+			local KeyName = Misc.Settings[Key .. "Key"]
+			if Button and Button.SetText then
+				Button:SetText(Key .. ": " .. (KeyName ~= "" and KeyName or "назначить клавишу"))
+			end
+		end
 	end
 
 	-- Полная выгрузка экземпляра (используется при повторном запуске скрипта)
@@ -6613,6 +6833,16 @@ if Root then
 		end
 	end
 end
+
+local function DisableAutoTranslation(Object)
+	if Object:IsA("GuiBase2d") then Object.AutoLocalize = false end
+end
+DisableAutoTranslation(MenuGui)
+for _, Object in ipairs(MenuGui:GetDescendants()) do DisableAutoTranslation(Object) end
+MenuLocaleConnection = MenuGui.DescendantAdded:Connect(DisableAutoTranslation)
+local Tabs = MenuFrame:FindFirstChild("tabsHolder", true)
+local Layout = Tabs and Tabs:FindFirstChild("tabHolderList")
+if Layout then Layout.Padding = UDim.new(0, 8) end
 
 --// Ready flag
 
@@ -6643,5 +6873,3 @@ if not Ok then
 	Notify("MaDjugaHook: ошибка", tostring(RunError), 12)
 	error(RunError)
 end
-
-Notify("MaDjugaHook", "Загружено. Меню открыто; Insert / Right Shift / MENU.", 5)

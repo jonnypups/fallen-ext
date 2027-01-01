@@ -25,7 +25,9 @@ pcall(function()
 	local Text = Instance.new("TextLabel")
 	Label = Text
 	Text.Size = UDim2.fromOffset(520, 90)
-	Text.Position = UDim2.fromOffset(16, 48)
+	Text.AnchorPoint = Vector2.new(0.5, 0)
+	Text.Position = UDim2.new(0.5, 0, 0, 24)
+	Text.AutoLocalize = false
 	Text.BackgroundColor3 = Color3.fromRGB(25, 16, 24)
 	Text.TextColor3 = Color3.fromRGB(255, 220, 235)
 	Text.TextSize = 16
@@ -53,11 +55,7 @@ local function Report(Text)
 	State.Stage = Text
 	print("[MaDjugaHook] " .. Text)
 	if Label then pcall(function() Label.Text = "MaDjugaHook\n" .. Text end) end
-	pcall(function()
-		game:GetService("StarterGui"):SetCore("SendNotification", {
-			Title = "MaDjugaHook", Text = Text, Duration = 5,
-		})
-	end)
+
 end
 State.Report = Report
 Report("Downloading script")
@@ -102,7 +100,5 @@ if not Ok then
 	warn("[MaDjugaHook] " .. State.Error)
 	return
 end
-Report("Loaded. Menu opened; Insert / Right Shift / MENU button.")
-task.delay(8, function()
-	if State.Gui then pcall(function() State.Gui:Destroy() end) end
-end)
+State.Stage = "Loaded"
+if State.Gui then pcall(function() State.Gui:Destroy() end) end

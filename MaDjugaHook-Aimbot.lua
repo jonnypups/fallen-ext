@@ -712,6 +712,8 @@ end
 
 local function IsTriggerInput(Input)
 	local Key = Environment.Settings.TriggerKey
+	local Aliases = { MouseButton4 = "F13", MouseButton5 = "F14" }
+	Key = Aliases[Key] or Key
 	if type(Key) ~= "string" or Key == "" then
 		return false
 	end

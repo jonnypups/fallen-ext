@@ -10,11 +10,14 @@ No local files are needed. This loader starts the full MaDjugaHook bundle.
 `loader.lua` is a separate loader for Fallen Extended / Fallen Survival;
 it does not load MaDjugaHook or the Rivals fixes.
 
-The launch status appears at the top left. A successful launch opens the menu
-immediately and shows `Loaded. Menu opened; Insert / Right Shift / MENU button.`
-The menu is parented to PlayerGui and rendered above ESP. Use the persistent
-button at the top right, Insert, or Right Shift to show or hide it, including
-when the script is started during a round. Errors remain visible with the failing
+The launch status appears at the top center and is destroyed immediately when
+initialization completes. A successful launch opens the menu immediately.
+The menu is parented to PlayerGui and rendered above ESP. Use Insert or Right
+Shift to show or hide it, including when started during a round. The extra
+floating menu button has been removed. The window is 680 by 600 pixels, clamped
+to the current viewport. Application labels use Russian with automatic Roblox
+translation disabled; product names and Misc / Speed / Fly remain unchanged.
+Errors remain visible with the failing
 module or UI-library provider. If an operation is still pending after 20
 seconds, the status names the stage it is waiting for. The watchdog does not
 cancel the running operation. Retrying while a launch is still running is
@@ -46,9 +49,32 @@ shots and other players' items are unchanged. Weapon entries added after the
 initial library resolve are picked up by the existing one-second refresh.
 Server-side rate limits and actual damage registration are not verified.
 
+The Misc tab is loaded in every game, independently of Rivals. Speed adjusts
+Humanoid.WalkSpeed and restores the previous baseline when disabled. Fly uses
+an Attachment and LinearVelocity, with WASD, Space up and Ctrl down. Death,
+character replacement, reset and unload release the owned physics objects.
+Both controls have toggles, speed sliders, configurable keys and saved settings.
+This client implementation cannot guarantee movement changes in games that
+enforce their own server-side movement rules.
+
+Roblox's standard mouse input does not deliver native M4/M5 presses. To use
+the side-button presets, remap M4 to F13 and M5 to F14 in the mouse software.
+Capture converts those keys into the MouseButton4 / MouseButton5 aliases, and
+the Aimbot and Misc controls resolve them back to F13 / F14. This is a remapping
+bridge, not native side-button detection.
+
+The sounds file browser has its own ScreenGui above the menu and is independent
+of the watermark. It lists the user's MP3 / OGG / WAV files under the executor's
+workspace/MaDjugaHook/sounds and can copy that relative path. Windows Explorer
+is opened only when the executor provides openfolder. Otherwise the in-game
+file list opens and a notification explains that Explorer is unavailable.
+No third-party audio is downloaded by these changes.
+
 Validation: Luau compilation of standalone files and embedded chunks;
 13 mocked startup cases covering UI-provider fallback, compile/runtime errors,
 mirror fallback, invalid responses and incomplete initialization. Additional
 mocked checks cover menu visibility and hotkeys, pistol/rifle/burst cooldowns,
 late-added weapons, restoration and repeated application. No live Potassium
-or in-game hit-registration test has been performed.
+or in-game hit-registration test has been performed. Additional checks cover
+Misc teardown, movement settings, character lifecycle, remapped keys, immediate
+loader status destruction and the sounds browser's layering/path-copy behavior.
