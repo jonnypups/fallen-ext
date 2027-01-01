@@ -18,11 +18,11 @@ local function Notify(Title, Text, Duration)
 end
 
 if not getgenv then
-	error("MaDjugaHook-Fixed: экзекутор не поддерживает getgenv()")
+	error("MaDjugaHook: экзекутор не поддерживает getgenv()")
 end
 
 if not loadstring then
-	error("MaDjugaHook-Fixed: экзекутор не поддерживает loadstring()")
+	error("MaDjugaHook: экзекутор не поддерживает loadstring()")
 end
 
 local function CleanupPartial()
@@ -45,13 +45,13 @@ local function CleanupPartial()
 	getgenv().MaDjugaHook = nil
 end
 
-Notify("MaDjugaHook Fixed", "Запуск...", 4)
+Notify("MaDjugaHook", "Запуск...", 4)
 
--- Если прошлый запуск упал на середине, main молча выходил бы по guard'у MaDjugaHook
+-- Если прошлый запуск упал на середине, main молча выходил бы по guard'у
 CleanupPartial()
 
 if getgenv().MaDjugaHook and getgenv().MaDjugaHook.Loaded then
-	Notify("MaDjugaHook Fixed", "Уже запущен. Right Shift - открыть меню.", 5)
+	Notify("MaDjugaHook", "Уже запущен. Right Shift - открыть меню.", 5)
 	return
 end
 
@@ -2517,8 +2517,8 @@ local MainChunk, CompileError = loadstring(MainSource)
 
 if not MainChunk then
 	getgenv().MaDjugaHookModules = nil
-	Notify("MaDjugaHook Fixed: ошибка", "Компиляция: " .. tostring(CompileError), 12)
-	error("MaDjugaHook-Fixed: ошибка компиляции: " .. tostring(CompileError))
+	Notify("MaDjugaHook: ошибка", "Компиляция: " .. tostring(CompileError), 12)
+	error("MaDjugaHook: ошибка компиляции: " .. tostring(CompileError))
 end
 
 local Ok, RunError = pcall(MainChunk)
@@ -2530,7 +2530,7 @@ end
 if not Ok then
 	CleanupPartial()
 	warn("[MaDjugaHook] Ошибка запуска: " .. tostring(RunError))
-	Notify("MaDjugaHook Fixed: ошибка", tostring(RunError), 12)
+	Notify("MaDjugaHook: ошибка", tostring(RunError), 12)
 	error(RunError)
 end
 
