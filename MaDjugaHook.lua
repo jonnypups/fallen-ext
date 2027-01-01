@@ -3755,7 +3755,7 @@ AimModes:AddSlider({
 	end,
 	Min = 100,
 	Max = 2000,
-	Decimals = 0
+	Decimals = 1 -- 0 нельзя: в UI-библиотеке баг (tostring(nil) -> 'nil' -> %0.nilf)
 }).Default = Aimbot.Settings.PredictionSpeed
 
 --// Trigger Key (нажатие любой клавиши / кнопки мыши / тача)
@@ -4522,7 +4522,7 @@ if Rivals and RivalsWallPenSection and RivalsTargetSection then
 		end,
 		Min = 0,
 		Max = 100,
-		Decimals = 0
+		Decimals = 1 -- 0 нельзя: в UI-библиотеке баг (tostring(nil) -> 'nil' -> %0.nilf)
 	}).Default = Rivals.Settings.WallPenetrationChance
 
 	RivalsTargetSection:AddSlider({
@@ -4533,7 +4533,7 @@ if Rivals and RivalsWallPenSection and RivalsTargetSection then
 		end,
 		Min = 10,
 		Max = 400,
-		Decimals = 0
+		Decimals = 1 -- 0 нельзя: в UI-библиотеке баг (tostring(nil) -> 'nil' -> %0.nilf)
 	}).Default = Rivals.Settings.WallPenetrationFOV
 
 	RivalsTargetSection:AddSlider({
@@ -4544,7 +4544,7 @@ if Rivals and RivalsWallPenSection and RivalsTargetSection then
 		end,
 		Min = 50,
 		Max = 600,
-		Decimals = 0
+		Decimals = 1 -- 0 нельзя: в UI-библиотеке баг (tostring(nil) -> 'nil' -> %0.nilf)
 	}).Default = Rivals.Settings.WallPenetrationMaxDistance
 
 	RivalsTargetSection:AddDropdown({
