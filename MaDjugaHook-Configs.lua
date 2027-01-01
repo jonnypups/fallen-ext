@@ -82,15 +82,14 @@ local function FileRead(Path)
 end
 
 local function FileWrite(Path, Content)
-	MemoryFiles[Path] = Content
 	if type(writefile) == "function" then
 		EnsureFolders()
 		local Ok, Err = pcall(writefile, Path, Content)
 		if not Ok then
 			return false, Err
 		end
-		return true
 	end
+	MemoryFiles[Path] = Content
 	return true
 end
 
@@ -112,10 +111,16 @@ local function FileExists(Path)
 end
 
 local function FileDelete(Path)
-	MemoryFiles[Path] = nil
 	if type(delfile) == "function" then
-		pcall(delfile, Path)
+		local Ok, Err = pcall(delfile, Path)
+		if not Ok then
+			return false, Err
+		end
+	elseif type(writefile) == "function" or type(readfile) == "function" then
+		return false, "delfile unavailable"
 	end
+	MemoryFiles[Path] = nil
+	return true
 end
 
 local function FileList(Dir)
@@ -533,7 +538,10 @@ end
 
 function Environment.Functions:Delete(Name)
 	local Clean = SanitizeName(Name)
-	FileDelete(ConfigPath(Clean))
+	local Ok, Err = FileDelete(ConfigPath(Clean))
+	if not Ok then
+		return false, Err
+	end
 	RemoveFromIndex(Clean)
 
 	if Environment.ActiveConfig == Clean then

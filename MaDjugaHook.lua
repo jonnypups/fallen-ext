@@ -4003,15 +4003,14 @@ local function FileRead(Path)
 end
 
 local function FileWrite(Path, Content)
-	MemoryFiles[Path] = Content
 	if type(writefile) == "function" then
 		EnsureFolders()
 		local Ok, Err = pcall(writefile, Path, Content)
 		if not Ok then
 			return false, Err
 		end
-		return true
 	end
+	MemoryFiles[Path] = Content
 	return true
 end
 
@@ -4033,10 +4032,16 @@ local function FileExists(Path)
 end
 
 local function FileDelete(Path)
-	MemoryFiles[Path] = nil
 	if type(delfile) == "function" then
-		pcall(delfile, Path)
+		local Ok, Err = pcall(delfile, Path)
+		if not Ok then
+			return false, Err
+		end
+	elseif type(writefile) == "function" or type(readfile) == "function" then
+		return false, "delfile unavailable"
 	end
+	MemoryFiles[Path] = nil
+	return true
 end
 
 local function FileList(Dir)
@@ -4454,7 +4459,10 @@ end
 
 function Environment.Functions:Delete(Name)
 	local Clean = SanitizeName(Name)
-	FileDelete(ConfigPath(Clean))
+	local Ok, Err = FileDelete(ConfigPath(Clean))
+	if not Ok then
+		return false, Err
+	end
 	RemoveFromIndex(Clean)
 
 	if Environment.ActiveConfig == Clean then
@@ -4820,7 +4828,11 @@ Root.Bind = BindAPI
 
 local IsShuttingDown = false
 
+local StatusGui, StatusConnection, PreviewSound
 local function ShutdownHook()
+	if StatusConnection then StatusConnection:Disconnect() end
+	if StatusGui then StatusGui:Destroy() end
+	if PreviewSound then PreviewSound:Destroy() end
 	if IsShuttingDown then
 		return
 	end
@@ -6143,6 +6155,90 @@ ConfigsSection:AddButton({
 })
 
 RefreshConfigList()
+
+-- Cosmetic status display
+do
+	local player = game:GetService("Players").LocalPlayer
+	local parent = player:FindFirstChildOfClass("PlayerGui")
+	if parent then
+		StatusGui = Instance.new("ScreenGui")
+		StatusGui.Name = "MaDjugaStatus"
+		StatusGui.ResetOnSpawn = false
+		StatusGui.Parent = parent
+
+		local function statusLabel(y, size)
+			local label = Instance.new("TextLabel")
+			label.AutomaticSize = Enum.AutomaticSize.X
+			label.Size = UDim2.fromOffset(0, 27)
+			label.Position = UDim2.fromOffset(12, y)
+			label.BackgroundColor3 = Color3.fromRGB(36, 16, 27)
+			label.BackgroundTransparency = 0.1
+			label.TextColor3 = Color3.fromRGB(249, 222, 234)
+			label.Font = Enum.Font.GothamMedium
+			label.TextSize = size
+			label.Text = ""
+			local padding = Instance.new("UIPadding")
+			padding.PaddingLeft = UDim.new(0, 10)
+			padding.PaddingRight = UDim.new(0, 10)
+			padding.Parent = label
+			Instance.new("UICorner", label).CornerRadius = UDim.new(0, 6)
+			label.Parent = StatusGui
+			return label
+		end
+
+		local brand = statusLabel(8, 14)
+		local bindings = statusLabel(39, 13)
+		local seconds, frames = 0, 0
+		StatusConnection = game:GetService("RunService").RenderStepped:Connect(function(dt)
+			seconds += dt
+			frames += 1
+			if seconds < 0.5 then return end
+			brand.Text = string.format("MaDjugaHook   |   %s   |   %d FPS", player.DisplayName, math.floor(frames / seconds + 0.5))
+			bindings.Text = "Trigger   ·   " .. tostring(Aimbot.Settings.TriggerKey)
+			seconds, frames = 0, 0
+		end)
+		FunctionsSection:AddToggle({
+			Name = "Show watermark", Value = true,
+			Callback = function(value) brand.Visible = value end
+		})
+		FunctionsSection:AddToggle({
+			Name = "Show keybind", Value = true,
+			Callback = function(value) bindings.Visible = value end
+		})
+	end
+end
+
+do
+	local source = ""
+	FunctionsSection:AddTextbox({
+		Name = "Sound asset ID or local audio path", Value = "",
+		Callback = function(value) source = tostring(value or ""):match("^%s*(.-)%s*$") end
+	})
+	FunctionsSection:AddButton({
+		Name = "Load and preview sound",
+		Callback = function()
+			local id = source:match("^%d+$") or source:match("^rbxassetid://(%d+)$")
+			local uri
+			if id then
+				uri = "rbxassetid://" .. id
+			elseif source ~= "" and type(getcustomasset) == "function" then
+				local ok, result = pcall(getcustomasset, source)
+				if ok and type(result) == "string" then uri = result end
+			end
+			if not uri then
+				Notify("Sound", "Enter an audio asset ID or a supported local audio path.", 4)
+				return
+			end
+			if not PreviewSound then
+				PreviewSound = Instance.new("Sound")
+				PreviewSound.Parent = game:GetService("SoundService")
+			end
+			PreviewSound:Stop()
+			PreviewSound.SoundId = uri
+			PreviewSound:Play()
+		end
+	})
+end
 
 --// Functions / Functions
 
