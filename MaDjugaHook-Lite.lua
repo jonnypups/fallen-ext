@@ -131,7 +131,7 @@ local function CreateDefaultFOVSettings()
 	return {
 		Enabled = true,
 		Visible = true,
-		Amount = 90,
+		Amount = 150,
 		Color = Color3fromRGB(255, 255, 255),
 		LockedColor = Color3fromRGB(255, 70, 70),
 		Transparency = 0.5,
@@ -569,6 +569,16 @@ setmetatable(Environment.Functions, {
 
 PersistentConnections.TextBoxFocused = UserInputService.TextBoxFocused:Connect(OnTextBoxFocused)
 PersistentConnections.TextBoxFocusReleased = UserInputService.TextBoxFocusReleased:Connect(OnTextBoxFocusReleased)
+
+-- Потеря фокуса окна (Alt-Tab, сворачивание) не должна оставлять аимбот зажатым
+if UserInputService.WindowFocusReleased then
+	PersistentConnections.WindowFocusReleased = UserInputService.WindowFocusReleased:Connect(function()
+		if Running or Environment.Locked then
+			Running = false
+			CancelLock()
+		end
+	end)
+end
 
 Load()
 ]===]
