@@ -6167,6 +6167,7 @@ do
 	if parent then
 		StatusGui = Instance.new("ScreenGui")
 		StatusGui.Name = "MaDjugaStatus"
+		StatusGui.DisplayOrder = 10000
 		StatusGui.ResetOnSpawn = false
 		StatusGui.Parent = parent
 
@@ -6262,18 +6263,6 @@ do
 		if ok and type(saved) == "table" then choices = saved end
 	end
 
-	section:AddButton({
-		Name = "Open sounds folder",
-		Callback = function()
-			prepareFolder()
-			if type(openfolder) == "function" then
-				local ok, result = pcall(openfolder, folder)
-				if ok and result ~= false then return end
-			end
-			Notify("Sounds", "Folder: workspace/" .. folder, 8)
-		end
-	})
-
 	local function preview(source)
 		local id = source:match("^%d+$") or source:match("^rbxassetid://(%d+)$")
 		local uri
@@ -6297,43 +6286,107 @@ do
 		PreviewSound:Play()
 	end
 
-	prepareFolder()
 	local files = {}
-	if type(listfiles) == "function" then
+	local picker
+	local selectedSlot
+	local selectedTitle
+	local scanError
+
+	local function refresh()
+		prepareFolder()
+		table.clear(files)
 		local ok, paths = pcall(listfiles, folder)
-		if ok and type(paths) == "table" then
-			for _, path in ipairs(paths) do
-				local name = tostring(path):match("[^/\\]+$")
-				local ext = name and name:lower():match("%.([a-z0-9]+)$")
-				if ext == "mp3" or ext == "ogg" or ext == "wav" then
-					table.insert(files, name)
-				end
+		scanError = not ok or type(paths) ~= "table"
+		if scanError then return end
+		for _, path in ipairs(paths) do
+			local name = tostring(path):match("[^/\\]+$")
+			local ext = name and name:lower():match("%.([a-z0-9]+)$")
+			if ext == "mp3" or ext == "ogg" or ext == "wav" then
+				table.insert(files, name)
 			end
-			table.sort(files)
 		end
+		table.sort(files)
 	end
 
-	local function addChoice(key, title)
-		if type(choices[key]) ~= "string" then choices[key] = "" end
-		local function selectSound(value)
-			if type(value) ~= "string" or choices[key] == value then return end
-			choices[key] = value
-			if type(writefile) == "function" then
-				local ok = pcall(function() writefile(preferences, json:JSONEncode(choices)) end)
-				if not ok then Notify("Sounds", "Could not save sound choices.", 4) end
-			end
+	local function button(parent, title, action)
+		local item = Instance.new("TextButton")
+		item.Size = UDim2.new(1, -8, 0, 30)
+		item.BackgroundColor3 = Color3.fromRGB(57, 34, 50)
+		item.TextColor3 = Color3.fromRGB(249, 222, 234)
+		item.TextTruncate = Enum.TextTruncate.AtEnd
+		item.Text = title
+		item.Parent = parent
+		item.Activated:Connect(action)
+		return item
+	end
+
+	local function close()
+		if picker then picker:Destroy() end
+		picker = nil
+	end
+
+	local function show()
+		close()
+		if not StatusGui then return end
+		picker = Instance.new("Frame")
+		picker.AnchorPoint = Vector2.new(0.5, 0.5)
+		picker.Position = UDim2.fromScale(0.5, 0.5)
+		picker.Size = UDim2.new(0.8, 0, 0.65, 0)
+		local limit = Instance.new("UISizeConstraint", picker)
+		limit.MaxSize = Vector2.new(420, 360)
+		picker.BackgroundColor3 = Color3.fromRGB(30, 20, 29)
+		picker.Parent = StatusGui
+		local heading = button(picker, selectedTitle .. "    ×", close)
+		heading.Position = UDim2.fromOffset(4, 4)
+		local list = Instance.new("ScrollingFrame", picker)
+		list.Position = UDim2.fromOffset(4, 38)
+		list.Size = UDim2.new(1, -8, 1, -78)
+		list.CanvasSize = UDim2.new()
+		list.AutomaticCanvasSize = Enum.AutomaticSize.Y
+		list.BackgroundTransparency = 1
+		list.ScrollBarThickness = 4
+		local layout = Instance.new("UIListLayout", list)
+		layout.Padding = UDim.new(0, 3)
+		if #files == 0 then
+			local message = Instance.new("TextLabel", list)
+			message.Size = UDim2.new(1, -8, 0, 62)
+			message.BackgroundTransparency = 1
+			message.TextColor3 = heading.TextColor3
+			message.TextWrapped = true
+			message.Text = scanError and "Cannot read workspace/MaDjugaHook/sounds" or "Add MP3, WAV or OGG files to workspace/MaDjugaHook/sounds, then press Refresh."
 		end
-		local box = section:AddTextbox({ Name = title .. " file or asset ID", Value = choices[key], Callback = selectSound })
-		if #files > 0 then
-			section:AddDropdown({
-				Name = title .. " library", List = files, Value = choices[key],
-				Callback = function(value)
-					selectSound(value)
-					if box and box.Set then box:Set(value) end
+		for _, name in ipairs(files) do
+			button(list, (choices[selectedSlot] == name and "✓ " or "") .. name, function()
+				if selectedSlot then
+					choices[selectedSlot] = name
+					if type(writefile) == "function" then
+						local ok = pcall(function() writefile(preferences, json:JSONEncode(choices)) end)
+						if not ok then Notify("Sounds", "Could not save sound choices.", 4) end
+					end
+					close()
 				end
-			})
+				preview(name)
+			end)
 		end
-		section:AddButton({ Name = "Preview " .. title, Callback = function() preview(choices[key]) end })
+		local reload = button(picker, "Refresh", function() refresh() show() end)
+		reload.Position = UDim2.new(0, 4, 1, -34)
+	end
+
+	local function browse(key, title)
+		selectedSlot, selectedTitle = key, title
+		refresh()
+		show()
+	end
+
+	section:AddButton({ Name = "Open sounds folder", Callback = function()
+		browse(nil, "Sounds folder")
+		if type(openfolder) == "function" then pcall(openfolder, folder) end
+	end })
+	section:AddButton({ Name = "Refresh", Callback = function()
+		browse(selectedSlot, selectedTitle or "Sounds folder")
+	end })
+	local function addChoice(key, title)
+		section:AddButton({ Name = "Choose " .. title, Callback = function() browse(key, title) end })
 	end
 	addChoice("head", "Headshot")
 	addChoice("body", "Body hit")
