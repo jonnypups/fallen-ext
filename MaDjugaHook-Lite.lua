@@ -1058,7 +1058,8 @@ local function CreateDefaultSettings()
 		WallPenetrationSticky = true, -- держать выбранную цель, пока она валидна
 		WallPenetrationDesync = true, -- позиционный трюк для засчитывания выстрела
 		SpreadMultiplier = 1, -- множитель разброса оружия: 0 = без разброса, 1 = как в игре
-		RecoilMultiplier = 1 -- множитель отдачи оружия: 0 = без отдачи, 1 = как в игре
+		RecoilMultiplier = 1, -- множитель отдачи оружия: 0 = без отдачи, 1 = как в игре
+		FireRateMultiplier = 1 -- скорострельность: 1 = как в игре, 5 = в 5 раз быстрее
 	}
 end
 
@@ -1110,14 +1111,18 @@ local function SafeRequire(Module)
 	return nil
 end
 
---// Weapon modifiers (разброс и отдача)
+--// Weapon modifiers (разброс, отдача и скорострельность)
 --
 -- Клиент Rivals хранит параметры каждого оружия в общей таблице
 -- ReplicatedStorage.Modules.ItemLibrary.Items[Name] (Info предмета).
--- Gun / ClientItem читают оттуда ShootSpread, QuickShotSpread, ShootRecoil и т.д.
--- Мы запоминаем исходные значения и умножаем их на множители из настроек:
---   SpreadMultiplier = 0 -> разброс нулевой, 1 -> как в игре;
---   RecoilMultiplier = 0 -> отдача нулевая, 1 -> как в игре.
+-- Gun / ClientItem читают оттуда ShootSpread, QuickShotSpread, ShootRecoil,
+-- ShootCooldown и т.д. Мы запоминаем исходные значения и применяем настройки:
+--   SpreadMultiplier   = 0 -> разброс нулевой, 1 -> как в игре;
+--   RecoilMultiplier   = 0 -> отдача нулевая, 1 -> как в игре;
+--   FireRateMultiplier = 1 -> обычная скорострельность, 5 -> x5.
+-- Дополнительно масштабируем ShootAccuracy: именно от него зависит разброс
+-- прицела Rivals (MouseCrosshair), поэтому прицел показывает реальный
+-- (уменьшенный/увеличенный) разброс, который выставлен ползунком.
 -- При Exit / ResetSettings / возврате ползунков к 1 исходные значения возвращаются.
 
 local SPREAD_FIELDS = {
@@ -1132,6 +1137,21 @@ local RECOIL_FIELDS = {
 	"ShootCameraDisplacementRecoil",
 	"ShootCameraDisplacementRecoilWhileAiming"
 }
+
+local FIRE_RATE_FIELDS = {
+	"ShootCooldown",
+	"QuickShotCooldown",
+	"BurstCooldown"
+}
+
+-- Точность в Info: используется клиентским прицелом Rivals (MouseCrosshair)
+local ACCURACY_FIELD = "ShootAccuracy"
+
+-- Вложенное поле Info.InputSpammingEnabled.StartShooting (задержка серии)
+local SPAM_FIELD = "InputSpammingStartShooting"
+
+local MIN_COOLDOWN = 0.01
+local MIN_SPREAD_FACTOR = 0.001 -- при Spread = 0: ShootAccuracy = Base / 0.001 (прицел схлопывается)
 
 local WeaponState = {
 	Library = nil, -- то, что вернул require(ItemLibrary)
@@ -1152,7 +1172,14 @@ local function RestoreWeaponModifiers()
 		if Originals then
 			pcall(function()
 				for Field, Value in pairs(Originals) do
-					Info[Field] = Value
+					if Field == SPAM_FIELD then
+						local Spam = Info.InputSpammingEnabled
+						if type(Spam) == "table" then
+							Spam.StartShooting = Value
+						end
+					else
+						Info[Field] = Value
+					end
 				end
 			end)
 		end
@@ -1207,17 +1234,30 @@ local function ApplyWeaponModifiers()
 		Recoil = 1
 	end
 
+	local FireRate = tonumber(Settings.FireRateMultiplier) or 1
+	if FireRate < 1 then
+		FireRate = 1
+	elseif FireRate > 5 then
+		FireRate = 5
+	end
+
 	-- Всегда возвращаем исходные значения, затем применяем множители заново:
 	-- так значения не «перемножаются» при каждом вызове.
 	RestoreWeaponModifiers()
 
-	if Spread == 1 and Recoil == 1 then
+	if Spread == 1 and Recoil == 1 and FireRate == 1 then
 		return true
 	end
 
 	local Library = ResolveItemLibrary()
 	if not Library then
 		return false
+	end
+
+	-- Множитель ShootAccuracy: при разбросе 0 прицел полностью схлопывается
+	local SpreadFactor = Spread
+	if SpreadFactor < MIN_SPREAD_FACTOR then
+		SpreadFactor = MIN_SPREAD_FACTOR
 	end
 
 	local Ok = pcall(function()
@@ -1235,6 +1275,18 @@ local function ApplyWeaponModifiers()
 						if type(Info[Field]) == "number" then
 							Originals[Field] = Info[Field]
 						end
+					end
+					for _, Field in ipairs(FIRE_RATE_FIELDS) do
+						if type(Info[Field]) == "number" then
+							Originals[Field] = Info[Field]
+						end
+					end
+					if type(Info[ACCURACY_FIELD]) == "number" then
+						Originals[ACCURACY_FIELD] = Info[ACCURACY_FIELD]
+					end
+					local Spam = Info.InputSpammingEnabled
+					if type(Spam) == "table" and type(Spam.StartShooting) == "number" then
+						Originals[SPAM_FIELD] = Spam.StartShooting
 					end
 					WeaponState.Originals[Info] = Originals
 				end
@@ -1255,6 +1307,37 @@ local function ApplyWeaponModifiers()
 						Info[Field] = Base * Recoil
 						Any = true
 					end
+				end
+
+				for _, Field in ipairs(FIRE_RATE_FIELDS) do
+					local Base = Originals[Field]
+					if Base then
+						local Scaled = Base / FireRate
+						if Scaled < MIN_COOLDOWN then
+							Scaled = MIN_COOLDOWN
+						end
+						Info[Field] = Scaled
+						Any = true
+					end
+				end
+
+				-- Прицел Rivals (MouseCrosshair) делит разброс на ShootAccuracy:
+				-- чем меньше разброс, тем больше точность и тем меньше прицел.
+				local BaseAccuracy = Originals[ACCURACY_FIELD]
+				if BaseAccuracy and BaseAccuracy > 0 then
+					Info[ACCURACY_FIELD] = BaseAccuracy / SpreadFactor
+					Any = true
+				end
+
+				-- Автоматические очереди: ускоряем и задержку повторного ввода
+				local BaseSpam = Originals[SPAM_FIELD]
+				if BaseSpam and BaseSpam > 0 then
+					local Scaled = BaseSpam / FireRate
+					if Scaled < MIN_COOLDOWN then
+						Scaled = MIN_COOLDOWN
+					end
+					Info.InputSpammingEnabled.StartShooting = Scaled
+					Any = true
 				end
 
 				if Any then
@@ -1921,7 +2004,7 @@ local function ConnectWatcher()
 			-- ползунков: пробуем применить модификаторы разброса/отдачи.
 			if not WeaponState.Resolved then
 				local Settings = Environment.Settings
-				if (Settings.SpreadMultiplier or 1) ~= 1 or (Settings.RecoilMultiplier or 1) ~= 1 then
+				if (Settings.SpreadMultiplier or 1) ~= 1 or (Settings.RecoilMultiplier or 1) ~= 1 or (Settings.FireRateMultiplier or 1) ~= 1 then
 					pcall(ApplyWeaponModifiers)
 				end
 			end
@@ -2267,6 +2350,8 @@ local TracersColors = { Color = true }
 local BoxColors = { Color = true }
 local HeadDotColors = { Color = true }
 local HealthBarColors = { OutlineColor = true }
+local AimTargetColors = { Color = true }
+local SnaplinesColors = { Color = true }
 local CrosshairColors = { Color = true, CenterDotColor = true }
 
 local function ColorToTable(Color)
@@ -2357,7 +2442,9 @@ local function BuildSnapshot()
 				TracersSettings = CopyTable(Visuals.TracersSettings, TracersColors),
 				BoxSettings = CopyTable(Visuals.BoxSettings, BoxColors),
 				HeadDotSettings = CopyTable(Visuals.HeadDotSettings, HeadDotColors),
-				HealthBarSettings = CopyTable(Visuals.HealthBarSettings, HealthBarColors)
+				HealthBarSettings = CopyTable(Visuals.HealthBarSettings, HealthBarColors),
+				AimTargetSettings = CopyTable(Visuals.AimTargetSettings, AimTargetColors),
+				SnaplinesSettings = CopyTable(Visuals.SnaplinesSettings, SnaplinesColors)
 			},
 			Crosshair = {
 				Settings = CopyTable(Crosshair.Settings, CrosshairColors)
@@ -2400,6 +2487,8 @@ local function ApplySnapshot(Data)
 			ApplyTable(Visuals.BoxSettings, SavedVisuals.BoxSettings, BoxColors)
 			ApplyTable(Visuals.HeadDotSettings, SavedVisuals.HeadDotSettings, HeadDotColors)
 			ApplyTable(Visuals.HealthBarSettings, SavedVisuals.HealthBarSettings, HealthBarColors)
+			ApplyTable(Visuals.AimTargetSettings, SavedVisuals.AimTargetSettings, AimTargetColors)
+			ApplyTable(Visuals.SnaplinesSettings, SavedVisuals.SnaplinesSettings, SnaplinesColors)
 		end
 
 		if type(Saved.Crosshair) == "table" and type(WallHack.Crosshair) == "table" then
@@ -3037,6 +3126,16 @@ local HealthBarSettings = VisualsTab:CreateSection({
 	Side = "Right"
 })
 
+local AimTargetSettings_UI = VisualsTab:CreateSection({
+	Name = "Aim Target Highlight (цвет игрока под аимом)",
+	Side = "Right"
+})
+
+local SnaplinesSettings_UI = VisualsTab:CreateSection({
+	Name = "Snaplines (линия к цели аима)",
+	Side = "Right"
+})
+
 --// Crosshair Sections
 
 local CrosshairSettings = CrosshairTab:CreateSection({
@@ -3070,7 +3169,7 @@ if RivalsTab and Rivals then
 	})
 
 	RivalsWeaponSection = RivalsTab:CreateSection({
-		Name = "Weapon (разброс и отдача)"
+		Name = "Weapon (разброс, отдача, скорострельность)"
 	})
 
 	RivalsTargetSection = RivalsTab:CreateSection({
@@ -3742,6 +3841,91 @@ HealthBarSettings:AddColorpicker({
 	end
 }).Default = WallHack.Visuals.HealthBarSettings.OutlineColor
 
+--// Aim Target Highlight (цвет визуалов игрока, на которого наведён аимбот)
+
+if WallHack.Visuals.AimTargetSettings then
+	AimTargetSettings_UI:AddToggle({
+		Name = "Enabled",
+		Value = WallHack.Visuals.AimTargetSettings.Enabled,
+		Callback = function(New, Old)
+			if WallHack.Visuals.AimTargetSettings then
+				WallHack.Visuals.AimTargetSettings.Enabled = New
+			end
+		end
+	}).Default = WallHack.Visuals.AimTargetSettings.Enabled
+
+	AimTargetSettings_UI:AddColorpicker({
+		Name = "Target Color",
+		Value = WallHack.Visuals.AimTargetSettings.Color,
+		Callback = function(New, Old)
+			if WallHack.Visuals.AimTargetSettings then
+				WallHack.Visuals.AimTargetSettings.Color = New
+			end
+		end
+	}).Default = WallHack.Visuals.AimTargetSettings.Color
+end
+
+--// Snaplines (линия к игроку, на которого наведён Silent Aim / Aimbot)
+
+if WallHack.Visuals.SnaplinesSettings then
+	SnaplinesSettings_UI:AddToggle({
+		Name = "Enabled",
+		Value = WallHack.Visuals.SnaplinesSettings.Enabled,
+		Callback = function(New, Old)
+			if WallHack.Visuals.SnaplinesSettings then
+				WallHack.Visuals.SnaplinesSettings.Enabled = New
+			end
+		end
+	}).Default = WallHack.Visuals.SnaplinesSettings.Enabled
+
+	SnaplinesSettings_UI:AddColorpicker({
+		Name = "Color",
+		Value = WallHack.Visuals.SnaplinesSettings.Color,
+		Callback = function(New, Old)
+			if WallHack.Visuals.SnaplinesSettings then
+				WallHack.Visuals.SnaplinesSettings.Color = New
+			end
+		end
+	}).Default = WallHack.Visuals.SnaplinesSettings.Color
+
+	SnaplinesSettings_UI:AddSlider({
+		Name = "Transparency",
+		Value = WallHack.Visuals.SnaplinesSettings.Transparency,
+		Callback = function(New, Old)
+			if WallHack.Visuals.SnaplinesSettings then
+				WallHack.Visuals.SnaplinesSettings.Transparency = New
+			end
+		end,
+		Min = 0,
+		Max = 1,
+		Decimals = 2
+	}).Default = WallHack.Visuals.SnaplinesSettings.Transparency
+
+	SnaplinesSettings_UI:AddSlider({
+		Name = "Thickness",
+		Value = WallHack.Visuals.SnaplinesSettings.Thickness,
+		Callback = function(New, Old)
+			if WallHack.Visuals.SnaplinesSettings then
+				WallHack.Visuals.SnaplinesSettings.Thickness = New
+			end
+		end,
+		Min = 1,
+		Max = 5
+	}).Default = WallHack.Visuals.SnaplinesSettings.Thickness
+
+	SnaplinesSettings_UI:AddDropdown({
+		Name = "Start From",
+		Value = TracersType[WallHack.Visuals.SnaplinesSettings.Type],
+		Callback = function(New, Old)
+			if WallHack.Visuals.SnaplinesSettings then
+				WallHack.Visuals.SnaplinesSettings.Type = tablefind(TracersType, New)
+			end
+		end,
+		List = TracersType,
+		Nothing = "Bottom"
+	}).Default = TracersType[WallHack.Visuals.SnaplinesSettings.Type]
+end
+
 --// Crosshair Settings
 
 CrosshairSettings:AddToggle({
@@ -3985,6 +4169,19 @@ if Rivals and RivalsWallPenSection and RivalsTargetSection and RivalsWeaponSecti
 		Max = 1,
 		Decimals = 1 -- 0 нельзя: в UI-библиотеке баг (tostring(nil) -> 'nil' -> %0.nilf)
 	}).Default = Rivals.Settings.RecoilMultiplier
+
+	-- Скорострельность: 1 = как в игре, 5 = стрелять в 5 раз быстрее
+	RivalsWeaponSection:AddSlider({
+		Name = "Fire Rate Multiplier (скорострельность: 1 = обычная, 5 = x5)",
+		Value = Rivals.Settings.FireRateMultiplier or 1,
+		Callback = function(New, Old)
+			Rivals.Settings.FireRateMultiplier = New
+			SyncRivals()
+		end,
+		Min = 1,
+		Max = 5,
+		Decimals = 1 -- 0 нельзя: в UI-библиотеке баг (tostring(nil) -> 'nil' -> %0.nilf)
+	}).Default = Rivals.Settings.FireRateMultiplier or 1
 end
 
 --// Configs UI
