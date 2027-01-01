@@ -429,6 +429,13 @@ local function ApplySnapshot(Data)
 
 	if type(Data.Rivals) == "table" and type(Root.Rivals) == "table" then
 		ApplyTable(Root.Rivals.Settings, Data.Rivals.Settings)
+		-- Migrate the previous release's no-teleport defaults once.
+		local Saved = Data.Rivals.Settings
+		if type(Saved) == "table" and Saved.TeleportProfile ~= 2 then
+			Root.Rivals.Settings.WallPenetrationDesync = true
+			Root.Rivals.Settings.AvoidMeleeExposure = false
+			Root.Rivals.Settings.TeleportProfile = 2
+		end
 		if type(Root.Rivals.Functions) == "table" and type(Root.Rivals.Functions.SyncState) == "function" then
 			pcall(Root.Rivals.Functions.SyncState)
 		end

@@ -84,8 +84,9 @@ local function CreateDefaultSettings()
 		WallPenetrationAimPart = "Smart", -- Smart / Head / UpperTorso / LowerTorso / HumanoidRootPart
 		WallPenetrationTeamCheck = true, -- не стрелять по союзникам
 		WallPenetrationSticky = true, -- держать выбранную цель, пока она валидна
-		WallPenetrationDesync = false, -- позиционный трюк для засчитывания выстрела
-		AvoidMeleeExposure = true,
+		WallPenetrationDesync = true, -- позиционный трюк для засчитывания выстрела
+		AvoidMeleeExposure = false,
+		TeleportProfile = 2,
 		AutoFire = false,
 		SpreadMultiplier = 1, -- множитель разброса оружия: 0 = без разброса, 1 = как в игре
 		RecoilMultiplier = 1, -- множитель отдачи оружия: 0 = без отдачи, 1 = как в игре
@@ -849,6 +850,18 @@ local function KeepWallbangAlive(TargetPlayer)
 	return true, StartedNow
 end
 
+-- Keep the original preparation interval, then release promptly after the shot.
+local function FinishWallbangShot()
+	if not WallbangRuntime.Active then return end
+	if WallbangRuntime.StopTask and task.cancel then
+		pcall(task.cancel, WallbangRuntime.StopTask)
+	end
+	WallbangRuntime.StopTask = task.delay(0.03, function()
+		WallbangRuntime.StopTask = nil
+		StopWallbangDesync()
+	end)
+end
+
 --// Aimbot Silent Aim integration
 
 local function GetSilentAimTarget()
@@ -981,12 +994,16 @@ local function WallbangStartShooting(self, ...)
 
 	local OkPayload, Payload = pcall(BuildPayload, Part, Environment.Utility)
 	if not OkPayload or not Payload then
+		StopWallbangDesync()
 		return PassThrough()
 	end
 
 	Results[3] = WriteShotPayload(Results[3], Payload)
 	Results[4] = true
 	Results.n = mathmax(Results.n, 4)
+	if Blocked and Settings.WallPenetrationDesync and not Settings.AvoidMeleeExposure then
+		FinishWallbangShot()
+	end
 
 	return table.unpack(Results, 1, Results.n)
 end
@@ -1112,7 +1129,6 @@ local LastAutoShot = 0
 local function AutoStep()
 	local Settings = Environment.Settings
 	if not Settings.AutoFire or not Settings.WallPenetration or not Environment.Hooked then return end
-	if not Settings.AvoidMeleeExposure and Settings.WallPenetrationDesync then return end
 	local UI = getgenv().MaDjugaHook and getgenv().MaDjugaHook.UI
 	if not UI or not UI.IsOpen or UI.IsOpen() then return end
 	local Input = game:GetService("UserInputService")
