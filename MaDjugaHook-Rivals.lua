@@ -1,0 +1,830 @@
+--[[
+
+	MaDjugaHook - Rivals (только для игры Rivals)
+
+	Модуль загружается ТОЛЬКО в Rivals (PlaceId 17625359962 / GameId 6035872082).
+	В других играх он сразу выходит и не создаёт ни переменных, ни UI.
+
+	Что делает:
+	- «Прострелы сквозь стены» (Wall Penetration): перехватывает
+	  Gun.StartShooting из клиентских модулей Rivals и подменяет данные
+	  выстрела (cameraData) на позицию цели за стеной + позиционный трюк
+	  (desync), чтобы сервер засчитал попадание.
+	- Сайлент-аим для Rivals: если в Aimbot включён Silent Aim и зажат
+	  триггер, выстрел точно так же перенаправляется в выбранную цель
+	  без движения камеры (работает и по видимым, и по скрытым целям,
+	  если включены прострелы).
+
+	Все функции обёрнуты в pcall: если разработчики Rivals обновят
+	внутренние модули, скрипт просто перестанет вмешиваться в выстрелы
+	и не сломает игру.
+
+]]
+
+--// Cache
+
+local getgenv, pcall, ipairs, pairs, type, tostring = getgenv, pcall, ipairs, pairs, type, tostring
+local Vector2new, Vector3new, CFramenew = Vector2.new, Vector3.new, CFrame.new
+local CFrameLib = CFrame
+local mathrandom, mathhuge, mathmax = math.random, math.huge, math.max
+
+--// Game gate
+
+local RIVALS_PLACE_ID = 17625359962
+local RIVALS_GAME_ID = 6035872082
+
+local function IsRivalsGame()
+	local OkPlace, PlaceId = pcall(function()
+		return game.PlaceId
+	end)
+	if OkPlace and PlaceId == RIVALS_PLACE_ID then
+		return true
+	end
+
+	local OkGame, GameId = pcall(function()
+		return game.GameId
+	end)
+	if OkGame and GameId == RIVALS_GAME_ID then
+		return true
+	end
+
+	return false
+end
+
+getgenv().MaDjugaHook = getgenv().MaDjugaHook or {}
+
+if getgenv().MaDjugaHook.Rivals or not IsRivalsGame() then
+	return
+end
+
+--// Services
+
+local RunService = game:GetService("RunService")
+local Players = game:GetService("Players")
+local LocalPlayer = Players.LocalPlayer
+
+local ReplicatedStorage = nil
+do
+	local Ok, Service = pcall(function()
+		return game:GetService("ReplicatedStorage")
+	end)
+	if Ok then
+		ReplicatedStorage = Service
+	end
+end
+
+--// Defaults
+
+local function CreateDefaultSettings()
+	return {
+		WallPenetration = false, -- прострелы сквозь стены
+		WallPenetrationChance = 100, -- шанс срабатывания (%)
+		WallPenetrationFOV = 180, -- радиус поиска цели от центра экрана (px)
+		WallPenetrationMaxDistance = 350, -- максимальная дистанция до цели (studs)
+		WallPenetrationAimPart = "Smart", -- Smart / Head / UpperTorso / LowerTorso / HumanoidRootPart
+		WallPenetrationTeamCheck = true, -- не стрелять по союзникам
+		WallPenetrationSticky = true, -- держать выбранную цель, пока она валидна
+		WallPenetrationDesync = true -- позиционный трюк для засчитывания выстрела
+	}
+end
+
+--// Environment
+
+getgenv().MaDjugaHook.Rivals = {
+	Settings = CreateDefaultSettings(),
+	Functions = {},
+	Hooked = false,
+	Available = false
+}
+
+local Environment = getgenv().MaDjugaHook.Rivals
+
+local ActiveGun = nil
+local OriginalStartShooting = nil
+local DuelControllerRef = nil
+
+local SMART_PARTS = {
+	"Head",
+	"UpperTorso",
+	"LowerTorso",
+	"HumanoidRootPart",
+	"LeftUpperArm",
+	"RightUpperArm",
+	"LeftUpperLeg",
+	"RightUpperLeg"
+}
+
+local PART_PENALTY = {
+	Head = 0,
+	UpperTorso = 1.5,
+	LowerTorso = 3,
+	HumanoidRootPart = 3
+}
+
+--// Helpers
+
+local function SafeRequire(Module)
+	if not Module then
+		return nil
+	end
+
+	local Ok, Result = pcall(require, Module)
+	if Ok then
+		return Result
+	end
+
+	return nil
+end
+
+local function ResolveGameModules()
+	local PlayerScripts = LocalPlayer and LocalPlayer:FindFirstChild("PlayerScripts")
+	if not PlayerScripts then
+		return nil
+	end
+
+	local ModulesFolder = PlayerScripts:FindFirstChild("Modules")
+	local ItemTypes = ModulesFolder and ModulesFolder:FindFirstChild("ItemTypes")
+	local GunScript = ItemTypes and ItemTypes:FindFirstChild("Gun")
+
+	local Controllers = PlayerScripts:FindFirstChild("Controllers")
+	local DuelScript = Controllers and Controllers:FindFirstChild("DuelController")
+
+	local RSModules = ReplicatedStorage and ReplicatedStorage:FindFirstChild("Modules")
+	local UtilityScript = RSModules and RSModules:FindFirstChild("Utility")
+
+	local Gun = SafeRequire(GunScript)
+	local Utility = SafeRequire(UtilityScript)
+	local DuelController = SafeRequire(DuelScript)
+
+	if type(Gun) == "table" and type(Gun.StartShooting) == "function" and type(Utility) == "table" and type(Utility.EncodeCFrame) == "function" then
+		return Gun, Utility, DuelController
+	end
+
+	return nil
+end
+
+local function GetTeamId(DuelController, Player)
+	if not DuelController or type(DuelController.GetDuel) ~= "function" then
+		return nil
+	end
+
+	local OkDuel, Duel = pcall(DuelController.GetDuel, DuelController, LocalPlayer)
+	if not OkDuel or not Duel or type(Duel.GetDueler) ~= "function" then
+		return nil
+	end
+
+	local OkDueler, Dueler = pcall(Duel.GetDueler, Duel, Player)
+	if not OkDueler or not Dueler or type(Dueler.Get) ~= "function" then
+		return nil
+	end
+
+	local OkTeam, Team = pcall(Dueler.Get, Dueler, "TeamID")
+	if OkTeam then
+		return Team
+	end
+
+	return nil
+end
+
+local function IsEnemy(Player, DuelController)
+	if not Player or Player == LocalPlayer then
+		return false
+	end
+
+	if not Environment.Settings.WallPenetrationTeamCheck then
+		return true
+	end
+
+	local MyTeam = GetTeamId(DuelController, LocalPlayer)
+	local TheirTeam = GetTeamId(DuelController, Player)
+
+	if MyTeam ~= nil and TheirTeam ~= nil then
+		return MyTeam ~= TheirTeam
+	end
+
+	local OkTeam, TheirTeamProp = pcall(function()
+		return Player.Team
+	end)
+	local MyTeamProp = LocalPlayer.Team
+	if OkTeam and TheirTeamProp ~= nil and MyTeamProp ~= nil then
+		return TheirTeamProp ~= MyTeamProp
+	end
+
+	local OkColor, TheirColor = pcall(function()
+		return Player.TeamColor
+	end)
+	local MyColor = LocalPlayer.TeamColor
+	if OkColor and TheirColor ~= nil and MyColor ~= nil then
+		return TheirColor ~= MyColor
+	end
+
+	return true
+end
+
+local function GetScreenMetrics(Position)
+	local Camera = workspace.CurrentCamera
+	if not Camera then
+		return nil
+	end
+
+	local Point, OnScreen = Camera:WorldToViewportPoint(Position)
+	if not OnScreen or Point.Z <= 0 then
+		return nil
+	end
+
+	local Viewport = Camera.ViewportSize
+	local Center = Vector2new(Viewport.X * 0.5, Viewport.Y * 0.5)
+	local ScreenDistance = (Vector2new(Point.X, Point.Y) - Center).Magnitude
+	local WorldDistance = (Position - Camera.CFrame.Position).Magnitude
+
+	return ScreenDistance, WorldDistance
+end
+
+local function GetTargetParts(Character)
+	local AimPart = Environment.Settings.WallPenetrationAimPart
+
+	if type(AimPart) == "string" and AimPart ~= "Smart" then
+		local Part = Character:FindFirstChild(AimPart)
+		if Part and Part:IsA("BasePart") then
+			return { Part }
+		end
+		return {}
+	end
+
+	local Out = {}
+	for _, Name in ipairs(SMART_PARTS) do
+		local Part = Character:FindFirstChild(Name)
+		if Part and Part:IsA("BasePart") then
+			Out[#Out + 1] = Part
+		end
+	end
+
+	return Out
+end
+
+local function BestPartForPlayer(Player, DuelController)
+	local Character = Player.Character
+	if not Character then
+		return nil
+	end
+
+	local Humanoid = Character:FindFirstChildOfClass("Humanoid")
+	if not Humanoid or Humanoid.Health <= 0 then
+		return nil
+	end
+
+	if not IsEnemy(Player, DuelController) then
+		return nil
+	end
+
+	local Settings = Environment.Settings
+	local BestPart, BestScore = nil, mathhuge
+
+	for _, Part in ipairs(GetTargetParts(Character)) do
+		local ScreenDistance, WorldDistance = GetScreenMetrics(Part.Position)
+		if ScreenDistance and ScreenDistance <= Settings.WallPenetrationFOV and WorldDistance <= Settings.WallPenetrationMaxDistance then
+			local Penalty = PART_PENALTY[Part.Name] or 0
+			local Score = ScreenDistance + Penalty
+
+			if Score < BestScore then
+				BestScore = Score
+				BestPart = Part
+			end
+		end
+	end
+
+	return BestPart
+end
+
+local CurrentTargetPlayer = nil
+local CurrentTargetPart = nil
+
+local function IsTargetStillValid(Player, Part, DuelController)
+	if not Player or not Player.Parent or not Part or not Part.Parent then
+		return false
+	end
+
+	if not IsEnemy(Player, DuelController) then
+		return false
+	end
+
+	local Character = Player.Character
+	if not Character then
+		return false
+	end
+
+	local Humanoid = Character:FindFirstChildOfClass("Humanoid")
+	if not Humanoid or Humanoid.Health <= 0 then
+		return false
+	end
+
+	local ScreenDistance, WorldDistance = GetScreenMetrics(Part.Position)
+	if not ScreenDistance then
+		return false
+	end
+
+	local Settings = Environment.Settings
+	return ScreenDistance <= Settings.WallPenetrationFOV * 1.2 and WorldDistance <= Settings.WallPenetrationMaxDistance + 50
+end
+
+local function AcquireTarget(DuelController)
+	local Settings = Environment.Settings
+
+	if Settings.WallPenetrationSticky and CurrentTargetPlayer and CurrentTargetPart
+		and IsTargetStillValid(CurrentTargetPlayer, CurrentTargetPart, DuelController) then
+		return CurrentTargetPlayer, CurrentTargetPart
+	end
+
+	local BestPlayer, BestPart, BestScore = nil, nil, mathhuge
+
+	for _, Player in ipairs(Players:GetPlayers()) do
+		if Player ~= LocalPlayer then
+			local Part = BestPartForPlayer(Player, DuelController)
+			if Part then
+				local ScreenDistance, WorldDistance = GetScreenMetrics(Part.Position)
+				if ScreenDistance then
+					-- Как в оригинальной логике: прицел важнее дистанции
+					local Score = ScreenDistance + WorldDistance * 0.035
+
+					if Score < BestScore then
+						BestScore = Score
+						BestPlayer = Player
+						BestPart = Part
+					end
+				end
+			end
+		end
+	end
+
+	CurrentTargetPlayer = BestPlayer
+	CurrentTargetPart = BestPart
+
+	return BestPlayer, BestPart
+end
+
+local function IsBlocked(Origin, TargetCharacter, Part)
+	if not Origin or not TargetCharacter or not Part then
+		return false
+	end
+
+	local OkParams, Params = pcall(function()
+		local P = RaycastParams.new()
+		P.FilterType = Enum.RaycastFilterType.Exclude
+		P.IgnoreWater = true
+
+		local Filter = {}
+		if LocalPlayer.Character then
+			Filter[#Filter + 1] = LocalPlayer.Character
+		end
+		P.FilterDescendantsInstances = Filter
+
+		return P
+	end)
+
+	if not OkParams or not Params then
+		return false
+	end
+
+	local OkRay, Result = pcall(function()
+		return workspace:Raycast(Origin, Part.Position - Origin, Params)
+	end)
+
+	if not OkRay or not Result or not Result.Instance then
+		return false
+	end
+
+	local OkDesc, IsTarget = pcall(function()
+		return Result.Instance:IsDescendantOf(TargetCharacter)
+	end)
+
+	if OkDesc and IsTarget then
+		return false
+	end
+
+	return true
+end
+
+--// Shot payload
+
+local function BuildPayload(Part, Utility)
+	local TargetPosition = Part.Position
+	local Origin = TargetPosition - Vector3new(0, 5, 0)
+	local Facing = CFrameLib.lookAt(Origin, TargetPosition)
+	local RX, RY, RZ = Facing:ToOrientation()
+	local Orientation = CFrameLib.Angles(RX, RY, RZ)
+
+	local LocalOffset = Part.CFrame:ToObjectSpace(
+		CFramenew(TargetPosition + Vector3new(mathrandom(), mathrandom(), mathrandom()))
+	)
+
+	return {
+		[string.char(0)] = Utility:EncodeCFrame(CFramenew(Origin, TargetPosition) * Orientation),
+		[string.char(1)] = Utility:EncodeCFrame(CFramenew(TargetPosition) * Orientation),
+		[string.char(2)] = Part,
+		[string.char(3)] = Utility:EncodeCFrame(LocalOffset)
+	}
+end
+
+local function WriteShotPayload(CameraData, Payload)
+	if type(CameraData) ~= "table" then
+		return Payload
+	end
+
+	for Key, Value in pairs(Payload) do
+		CameraData[Key] = Value
+	end
+
+	return CameraData
+end
+
+--// Position desync (нужен, чтобы сервер принял прострел)
+
+local WallbangRuntime = {
+	Active = false,
+	TargetPlayer = nil,
+	Connection = nil,
+	StopTask = nil,
+	RestoreName = "MaDjugaHook_Rivals_WallbangRestore",
+	PendingRoot = nil,
+	PendingCFrame = nil,
+	PendingVelocity = nil,
+	PendingRotVelocity = nil
+}
+
+local function RestoreWallbangFrame()
+	pcall(function()
+		if RunService.UnbindFromRenderStep then
+			RunService:UnbindFromRenderStep(WallbangRuntime.RestoreName)
+		end
+	end)
+
+	local Root = WallbangRuntime.PendingRoot
+	if Root and Root.Parent and WallbangRuntime.PendingCFrame then
+		pcall(function()
+			Root.CFrame = WallbangRuntime.PendingCFrame
+			if WallbangRuntime.PendingVelocity ~= nil then
+				Root.Velocity = WallbangRuntime.PendingVelocity
+			end
+			if WallbangRuntime.PendingRotVelocity ~= nil then
+				Root.RotVelocity = WallbangRuntime.PendingRotVelocity
+			end
+		end)
+	end
+
+	WallbangRuntime.PendingRoot = nil
+	WallbangRuntime.PendingCFrame = nil
+	WallbangRuntime.PendingVelocity = nil
+	WallbangRuntime.PendingRotVelocity = nil
+end
+
+local function StopWallbangDesync()
+	WallbangRuntime.Active = false
+	WallbangRuntime.TargetPlayer = nil
+
+	if WallbangRuntime.Connection then
+		pcall(function()
+			WallbangRuntime.Connection:Disconnect()
+		end)
+		WallbangRuntime.Connection = nil
+	end
+
+	if WallbangRuntime.StopTask then
+		pcall(function()
+			if task and task.cancel then
+				task.cancel(WallbangRuntime.StopTask)
+			end
+		end)
+		WallbangRuntime.StopTask = nil
+	end
+
+	RestoreWallbangFrame()
+end
+
+local function StartWallbangDesync(TargetPlayer)
+	if WallbangRuntime.Active and WallbangRuntime.TargetPlayer == TargetPlayer then
+		return true, false
+	end
+
+	StopWallbangDesync()
+
+	local Character = LocalPlayer.Character
+	local Root = Character and Character:FindFirstChild("HumanoidRootPart")
+	local TargetRoot = TargetPlayer and TargetPlayer.Character and TargetPlayer.Character:FindFirstChild("HumanoidRootPart")
+
+	if not Root or not TargetRoot or not RunService.Heartbeat then
+		return false, false
+	end
+
+	WallbangRuntime.Active = true
+	WallbangRuntime.TargetPlayer = TargetPlayer
+
+	local OkConnection, Connection = pcall(function()
+		return RunService.Heartbeat:Connect(function()
+			if not WallbangRuntime.Active then
+				return
+			end
+
+			local MyCharacter = LocalPlayer.Character
+			local MyRoot = MyCharacter and MyCharacter:FindFirstChild("HumanoidRootPart")
+			local EnemyRoot = TargetPlayer.Character and TargetPlayer.Character:FindFirstChild("HumanoidRootPart")
+
+			if not MyRoot or not EnemyRoot then
+				StopWallbangDesync()
+				return
+			end
+
+			-- Всегда возвращаем корень на место перед следующим сдвигом,
+			-- чтобы не оставить персонажа под картой.
+			RestoreWallbangFrame()
+
+			WallbangRuntime.PendingRoot = MyRoot
+			WallbangRuntime.PendingCFrame = MyRoot.CFrame
+			WallbangRuntime.PendingVelocity = MyRoot.Velocity
+			WallbangRuntime.PendingRotVelocity = MyRoot.RotVelocity
+
+			MyRoot.CFrame = EnemyRoot.CFrame * CFramenew(0, -5, 0)
+
+			if RunService.BindToRenderStep then
+				pcall(function()
+					RunService:BindToRenderStep(WallbangRuntime.RestoreName, 101, RestoreWallbangFrame)
+				end)
+			end
+		end)
+	end)
+
+	if not OkConnection or not Connection then
+		WallbangRuntime.Active = false
+		WallbangRuntime.TargetPlayer = nil
+		return false, false
+	end
+
+	WallbangRuntime.Connection = Connection
+	return true, true
+end
+
+local function KeepWallbangAlive(TargetPlayer)
+	local Ok, StartedNow = StartWallbangDesync(TargetPlayer)
+	if not Ok then
+		return false, false
+	end
+
+	if WallbangRuntime.StopTask then
+		pcall(function()
+			if task and task.cancel then
+				task.cancel(WallbangRuntime.StopTask)
+			end
+		end)
+	end
+
+	if task and task.delay then
+		WallbangRuntime.StopTask = task.delay(0.22, function()
+			WallbangRuntime.StopTask = nil
+			StopWallbangDesync()
+		end)
+	end
+
+	return true, StartedNow
+end
+
+--// Aimbot Silent Aim integration
+
+local function GetSilentAimTarget()
+	local Root = getgenv().MaDjugaHook
+	local Aimbot = Root and Root.Aimbot
+	if not Aimbot or type(Aimbot.Settings) ~= "table" then
+		return nil
+	end
+
+	if not Aimbot.Settings.SilentAim or not Aimbot.Settings.Enabled then
+		return nil
+	end
+
+	local Player = Aimbot.Locked
+	local Part = Aimbot.LockedPart
+	local Point = Aimbot.SilentPoint
+
+	if Player and Part and Point and Part.Parent and Player.Parent then
+		return Player, Part
+	end
+
+	return nil
+end
+
+--// Wallbang StartShooting wrapper
+
+local function WallbangStartShooting(self, ...)
+	local Original = OriginalStartShooting
+	if not Original then
+		return nil
+	end
+
+	local Results = table.pack(Original(self, ...))
+
+	local function PassThrough()
+		return table.unpack(Results, 1, Results.n)
+	end
+
+	local Root = getgenv().MaDjugaHook
+	if not Root or Root.Rivals ~= Environment then
+		return PassThrough()
+	end
+
+	local Settings = Environment.Settings
+
+	if not self or not self.ClientFighter or not self.ClientFighter.IsLocalPlayer then
+		return PassThrough()
+	end
+
+	if Results[1] ~= true or Results[2] ~= "StartShooting" then
+		return PassThrough()
+	end
+
+	local TargetPlayer, Part = GetSilentAimTarget()
+	local IsSilent = TargetPlayer ~= nil
+
+	if not IsSilent then
+		if not Settings.WallPenetration then
+			return PassThrough()
+		end
+		TargetPlayer, Part = AcquireTarget(DuelControllerRef)
+	end
+
+	if not TargetPlayer or not Part or not Part.Parent then
+		return PassThrough()
+	end
+
+	local LocalCharacter = LocalPlayer.Character
+	local LocalRoot = LocalCharacter and LocalCharacter:FindFirstChild("HumanoidRootPart")
+	if not LocalRoot then
+		return PassThrough()
+	end
+
+	local Blocked = IsBlocked(LocalRoot.Position, TargetPlayer.Character, Part)
+
+	if not IsSilent and not Blocked then
+		-- Цель видна: обычный выстрел не трогаем
+		return PassThrough()
+	end
+
+	if Blocked then
+		if not Settings.WallPenetration then
+			return PassThrough()
+		end
+
+		if mathrandom(1, 100) > Settings.WallPenetrationChance then
+			return PassThrough()
+		end
+
+		if Settings.WallPenetrationDesync then
+			local OkAlive, StartedNow = KeepWallbangAlive(TargetPlayer)
+			if not OkAlive then
+				return PassThrough()
+			end
+
+			if StartedNow and task and task.wait then
+				task.wait(0.10)
+			end
+
+			if not WallbangRuntime.Active or not Part.Parent then
+				return PassThrough()
+			end
+		end
+	end
+
+	local OkPayload, Payload = pcall(BuildPayload, Part, Environment.Utility)
+	if not OkPayload or not Payload then
+		return PassThrough()
+	end
+
+	Results[3] = WriteShotPayload(Results[3], Payload)
+	Results[4] = true
+	Results.n = mathmax(Results.n, 4)
+
+	return table.unpack(Results, 1, Results.n)
+end
+
+--// Hook management
+
+local function TryInstallHook()
+	if Environment.Hooked then
+		return true
+	end
+
+	local Gun, Utility, DuelController = ResolveGameModules()
+	if not Gun or not Utility then
+		return false
+	end
+
+	Environment.Utility = Utility
+	DuelControllerRef = DuelController
+
+	local OkHook = pcall(function()
+		OriginalStartShooting = Gun.StartShooting
+		Gun.StartShooting = WallbangStartShooting
+	end)
+
+	if not OkHook then
+		OriginalStartShooting = nil
+		return false
+	end
+
+	ActiveGun = Gun
+	Environment.Hooked = true
+	Environment.Available = true
+	return true
+end
+
+local function RemoveHook()
+	if not Environment.Hooked then
+		return
+	end
+
+	StopWallbangDesync()
+
+	if ActiveGun and OriginalStartShooting then
+		pcall(function()
+			if ActiveGun.StartShooting == WallbangStartShooting then
+				ActiveGun.StartShooting = OriginalStartShooting
+			end
+		end)
+	end
+
+	ActiveGun = nil
+	OriginalStartShooting = nil
+	Environment.Hooked = false
+end
+
+--// Watcher: пытается найти модули Rivals и повесить хук
+
+local LastInstallAttempt = 0
+
+local function ConnectWatcher()
+	if Environment.WatcherConnection then
+		return
+	end
+
+	if not RunService.Heartbeat then
+		return
+	end
+
+	pcall(function()
+		Environment.WatcherConnection = RunService.Heartbeat:Connect(function()
+			if Environment.Hooked then
+				return
+			end
+
+			local Now = os.clock()
+			if Now - LastInstallAttempt < 1 then
+				return
+			end
+			LastInstallAttempt = Now
+
+			pcall(TryInstallHook)
+		end)
+	end)
+end
+
+--// Functions
+
+function Environment.Functions:Exit()
+	if Environment.WatcherConnection then
+		pcall(function()
+			Environment.WatcherConnection:Disconnect()
+		end)
+		Environment.WatcherConnection = nil
+	end
+
+	RemoveHook()
+	StopWallbangDesync()
+
+	if getgenv().MaDjugaHook and getgenv().MaDjugaHook.Rivals == Environment then
+		getgenv().MaDjugaHook.Rivals = nil
+	end
+end
+
+function Environment.Functions:Restart()
+	StopWallbangDesync()
+	RemoveHook()
+	ConnectWatcher()
+	pcall(TryInstallHook)
+end
+
+function Environment.Functions:ResetSettings()
+	StopWallbangDesync()
+	Environment.Settings = CreateDefaultSettings()
+end
+
+function Environment.Functions:SyncState()
+	if (not Environment.Settings.WallPenetration or not Environment.Settings.WallPenetrationDesync) and WallbangRuntime.Active then
+		StopWallbangDesync()
+	end
+
+	if not Environment.Hooked then
+		pcall(TryInstallHook)
+	end
+end
+
+--// Start
+
+ConnectWatcher()
+pcall(TryInstallHook)
