@@ -50,10 +50,18 @@ initial library resolve are picked up by the existing one-second refresh.
 Server-side rate limits and actual damage registration are not verified.
 
 The Misc tab is loaded in every game, independently of Rivals. Speed adjusts
-Humanoid.WalkSpeed and restores the previous baseline when disabled. Fly uses
+Humanoid.WalkSpeed and horizontal AssemblyLinearVelocity before simulation,
+preserving vertical velocity and yielding to Fly, anchored parts and seats.
+It restores the previous WalkSpeed baseline when disabled. Fly uses
 an Attachment and LinearVelocity, with WASD, Space up and Ctrl down. Death,
 character replacement, reset and unload release the owned physics objects.
-Both controls have toggles, speed sliders, configurable keys and saved settings.
+Noclip disables collision on the current character's BaseParts before simulation.
+Original collision values, including false, are restored on disable, death,
+character replacement, reset and unload. All three controls have an ellipsis
+button beside their toggle; its popup assigns or clears the saved key. Speed
+and Fly also have speed sliders. The watermark uses a translucent charcoal
+panel with a subtle outline and rows for active Aim, Speed, Fly, Noclip,
+Wallbang and ESP. It remains draggable and can hide the header or active rows.
 This client implementation cannot guarantee movement changes in games that
 enforce their own server-side movement rules.
 

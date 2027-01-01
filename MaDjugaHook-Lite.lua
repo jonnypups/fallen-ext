@@ -2806,13 +2806,31 @@ local Input = game:GetService("UserInputService")
 local Player = Players.LocalPlayer
 local function Defaults()
 	return { SpeedEnabled = false, Speed = 24, FlyEnabled = false, FlySpeed = 40,
-		SpeedKey = "", FlyKey = "" }
+		SpeedKey = "", FlyKey = "", NoclipEnabled = false, NoclipKey = "" }
 end
 local State = { Settings = Defaults(), Functions = {} }
 Root.Misc = State
 local ActiveHumanoid, SavedSpeed, AppliedSpeed
 local FlyRoot, Attachment, Velocity
 local Connections = {}
+local CollisionParts = {}
+local CollisionCharacter
+local function StopNoclip()
+	for Part, Value in pairs(CollisionParts) do
+		if Part.Parent then Part.CanCollide = Value end
+	end
+	CollisionParts, CollisionCharacter = {}, nil
+end
+local function UpdateNoclip(Character)
+	if CollisionCharacter ~= Character then StopNoclip() end
+	CollisionCharacter = Character
+	for _, Part in ipairs(Character:GetDescendants()) do
+		if Part:IsA("BasePart") then
+			if CollisionParts[Part] == nil then CollisionParts[Part] = Part.CanCollide end
+			Part.CanCollide = false
+		end
+	end
+end
 local function Number(Value, Default, Low, High)
 	local N = tonumber(Value)
 	if not N or N ~= N then return Default end
@@ -2840,9 +2858,11 @@ local function Step()
 	if not Humanoid or Humanoid.Health <= 0 or not Part or not Part:IsA("BasePart") then
 		StopSpeed()
 		StopFly()
+		StopNoclip()
 		return
 	end
 	local Settings = State.Settings
+	if Settings.NoclipEnabled then UpdateNoclip(Character) else StopNoclip() end
 	if Settings.SpeedEnabled then
 		if ActiveHumanoid ~= Humanoid then
 			StopSpeed()
@@ -2853,6 +2873,19 @@ local function Step()
 		end
 		AppliedSpeed = Number(Settings.Speed, 24, 1, 150)
 		Humanoid.WalkSpeed = AppliedSpeed
+		if not Settings.FlyEnabled and not Part.Anchored and not Humanoid.Sit and not Input:GetFocusedTextBox() then
+			local Direction = Humanoid.MoveDirection
+			if Direction.Magnitude < 0.001 and workspace.CurrentCamera then
+				local Camera = workspace.CurrentCamera.CFrame
+				Direction = Camera.RightVector * (Down(Enum.KeyCode.D) - Down(Enum.KeyCode.A))
+					+ Camera.LookVector * (Down(Enum.KeyCode.W) - Down(Enum.KeyCode.S))
+			end
+			local Horizontal = Vector3.new(Direction.X, 0, Direction.Z)
+			if Horizontal.Magnitude > 0.001 then
+				local Target = Horizontal.Unit * AppliedSpeed
+				Part.AssemblyLinearVelocity = Vector3.new(Target.X, Part.AssemblyLinearVelocity.Y, Target.Z)
+			end
+		end
 	else
 		StopSpeed()
 	end
@@ -2890,18 +2923,21 @@ local function Step()
 	Velocity.VectorVelocity = Direction * Number(Settings.FlySpeed, 40, 1, 150)
 end
 function State.Functions:SyncState()
+	if not State.Settings.NoclipEnabled then StopNoclip() end
 	if not State.Settings.SpeedEnabled then StopSpeed() end
 	if not State.Settings.FlyEnabled then StopFly() end
 end
 function State.Functions:ResetSettings()
 	StopSpeed()
 	StopFly()
+	StopNoclip()
 	State.Settings = Defaults()
 end
 function State.Functions:Exit()
 	for _, Connection in pairs(Connections) do Connection:Disconnect() end
 	StopSpeed()
 	StopFly()
+	StopNoclip()
 	if Root.Misc == State then Root.Misc = nil end
 end
 local Aliases = { MouseButton4 = "F13", MouseButton5 = "F14" }
@@ -2912,7 +2948,7 @@ function State.Functions:Matches(Key, Event)
 end
 Connections.Input = Input.InputBegan:Connect(function(Event)
 	if Input:GetFocusedTextBox() or (Root.Bind and Root.Bind.IsCapturing and Root.Bind.IsCapturing()) then return end
-	for _, Name in ipairs({ "Speed", "Fly" }) do
+	for _, Name in ipairs({ "Speed", "Fly", "Noclip" }) do
 		if State.Functions:Matches(State.Settings[Name .. "Key"], Event) then
 			State.Settings[Name .. "Enabled"] = not State.Settings[Name .. "Enabled"]
 			State.Functions:SyncState()
@@ -2920,12 +2956,13 @@ Connections.Input = Input.InputBegan:Connect(function(Event)
 		end
 	end
 end)
-Connections.Step = RunService.Heartbeat:Connect(function()
+Connections.Step = RunService.PreSimulation:Connect(function()
 	local Ok, Error = pcall(Step)
 	if not Ok then
 		StopSpeed()
 		StopFly()
-		State.Settings.SpeedEnabled, State.Settings.FlyEnabled = false, false
+		StopNoclip()
+		State.Settings.SpeedEnabled, State.Settings.FlyEnabled, State.Settings.NoclipEnabled = false, false, false
 		warn("[MaDjugaHook/Misc] " .. tostring(Error))
 	end
 end)
@@ -3371,38 +3408,68 @@ local FunctionsTab = MainFrame:CreateTab({
 
 local MiscTab = MainFrame:CreateTab({ Name = "Misc" })
 local MovementSection = MiscTab:CreateSection({ Name = "Движение" })
-local MovementBinds = MiscTab:CreateSection({ Name = "Клавиши", Side = "Right" })
-local MiscWidgets, MiscBindWidgets = {}, {}
-for _, Spec in ipairs({ {"Speed", "Speed", "Скорость бега"}, {"Fly", "Fly", "Скорость полёта"} }) do
-	local Key, Title, SpeedTitle = Spec[1], Spec[2], Spec[3]
-	local Toggle = MovementSection:AddToggle({
-		Name = Title, Value = Misc.Settings[Key .. "Enabled"],
-		Callback = function(Value)
-			Misc.Settings[Key .. "Enabled"] = Value
-			Misc.Functions:SyncState()
-		end,
-	})
-	MiscWidgets[Key] = Toggle
-	MovementSection:AddSlider({
-		Name = SpeedTitle, Value = Misc.Settings[Key == "Speed" and "Speed" or "FlySpeed"],
-		Min = 1, Max = 150, Decimals = 1,
-		Callback = function(Value) Misc.Settings[Key == "Speed" and "Speed" or "FlySpeed"] = Value end,
-	})
-	local Button
-	Button = MovementBinds:AddButton({
-		Name = Title .. ": " .. (Misc.Settings[Key .. "Key"] ~= "" and Misc.Settings[Key .. "Key"] or "назначить клавишу"),
-		Callback = function()
-		Root.Bind.Capture(function(Name)
-			Misc.Settings[Key .. "Key"] = Name
-			if Button.SetText then Button:SetText(Title .. ": " .. Name) end
-		end)
-	end })
-	MiscBindWidgets[Key] = Button
-	MovementBinds:AddButton({ Name = Title .. ": сбросить клавишу", Callback = function()
-		Misc.Settings[Key .. "Key"] = ""
-		if Button.SetText then Button:SetText(Title .. ": назначить клавишу") end
-	end })
+local MovementBinds = MiscTab:CreateSection({ Name = "Управление", Side = "Right" })
+local MiscWidgets = {}
+local BindPopup
+local function CloseBindPopup()
+	if BindPopup then BindPopup:Destroy() end
+	BindPopup = nil
 end
+local function OpenBindPopup(Key, Dot)
+	CloseBindPopup()
+	BindPopup = Instance.new("Frame")
+	BindPopup.Size = UDim2.fromOffset(220, 138)
+	local P = Dot.AbsolutePosition
+	BindPopup.Position = UDim2.fromOffset(math.clamp(P.X - 196, 8, Viewport.X - 228), math.clamp(P.Y + 24, 8, Viewport.Y - 146))
+	BindPopup.BackgroundColor3 = Color3.fromRGB(28, 24, 31)
+	BindPopup.BorderSizePixel = 0
+	BindPopup.ZIndex = 100
+	BindPopup.Parent = MenuGui
+	Instance.new("UICorner", BindPopup).CornerRadius = UDim.new(0, 8)
+	local function Button(Text, Y, Callback)
+		local B = Instance.new("TextButton")
+		B.Position = UDim2.fromOffset(8, Y)
+		B.Size = UDim2.fromOffset(204, 34)
+		B.BackgroundTransparency = 0.6
+		B.BackgroundColor3 = Color3.fromRGB(65, 53, 65)
+		B.TextColor3 = Color3.fromRGB(242, 231, 240)
+		B.TextSize = 14
+		B.Text = Text
+		B.ZIndex = 101
+		B.Parent = BindPopup
+		B.Activated:Connect(Callback)
+	end
+	Button(Key .. " · " .. (Misc.Settings[Key .. "Key"] ~= "" and Misc.Settings[Key .. "Key"] or "без бинда") .. "  ×", 8, CloseBindPopup)
+	Button("Назначить клавишу", 52, function()
+		CloseBindPopup()
+		Root.Bind.Capture(function(Name) Misc.Settings[Key .. "Key"] = Name end)
+	end)
+	Button("Удалить бинд", 94, function() Misc.Settings[Key .. "Key"] = "" CloseBindPopup() end)
+end
+for _, Spec in ipairs({ {"Speed", "Скорость бега"}, {"Fly", "Скорость полёта"}, {"Noclip"} }) do
+	local Key = Spec[1]
+	local Toggle = MovementSection:AddToggle({ Name = Key, Value = Misc.Settings[Key .. "Enabled"],
+		Callback = function(Value) Misc.Settings[Key .. "Enabled"] = Value Misc.Functions:SyncState() end })
+	MiscWidgets[Key] = Toggle
+	local Row = Toggle.Instance.Parent
+	local Dot = Instance.new("TextButton")
+	Dot.Name = Key .. "BindMenu"
+	Dot.Size = UDim2.fromOffset(30, 19)
+	Dot.Position = UDim2.new(1, -32, 0, 0)
+	Dot.BackgroundTransparency = 1
+	Dot.TextColor3 = Color3.fromRGB(210, 192, 209)
+	Dot.Text = "…"
+	Dot.TextSize = 22
+	Dot.ZIndex = Toggle.Instance.ZIndex + 5
+	Dot.Parent = Row
+	Dot.Activated:Connect(function() OpenBindPopup(Key, Dot) end)
+	if Spec[2] then
+		MovementSection:AddSlider({ Name = Spec[2], Value = Misc.Settings[Key == "Speed" and "Speed" or "FlySpeed"],
+			Min = 1, Max = 150, Decimals = 1,
+			Callback = function(Value) Misc.Settings[Key == "Speed" and "Speed" or "FlySpeed"] = Value end })
+	end
+end
+MovementBinds:AddLabel({ Name = "Бинды: нажми … рядом с функцией" })
 MovementBinds:AddLabel({ Name = "Полёт: WASD, Space вверх, Ctrl вниз" })
 MovementBinds:AddLabel({ Name = "M4/M5: переназначь на F13/F14 в ПО мыши" })
 
@@ -4700,11 +4767,6 @@ if Root then
 		UpdateTriggerKeyButton()
 		for Key, Widget in pairs(MiscWidgets) do
 			if Widget.Set then Widget:Set(Misc.Settings[Key .. "Enabled"]) end
-			local Button = MiscBindWidgets[Key]
-			local KeyName = Misc.Settings[Key .. "Key"]
-			if Button and Button.SetText then
-				Button:SetText(Key .. ": " .. (KeyName ~= "" and KeyName or "назначить клавишу"))
-			end
 		end
 	end
 
