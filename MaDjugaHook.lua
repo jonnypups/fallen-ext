@@ -3495,14 +3495,15 @@ end
 
 --// Shot payload
 
-local function BuildPayload(Part, Utility)
-	local TargetPosition = Part.Position
-	local Origin = TargetPosition - Vector3new(0, 5, 0)
+local function BuildPayload(Part, Utility, ShotOrigin)
+	local PartFrame = Part.CFrame
+	local TargetPosition = PartFrame.Position
+	local Origin = ShotOrigin or (TargetPosition - Vector3new(0, 5, 0))
 	local Facing = CFrameLib.lookAt(Origin, TargetPosition)
 	local RX, RY, RZ = Facing:ToOrientation()
 	local Orientation = CFrameLib.Angles(RX, RY, RZ)
 
-	local LocalOffset = Part.CFrame:ToObjectSpace(
+	local LocalOffset = PartFrame:ToObjectSpace(
 		CFramenew(TargetPosition)
 	)
 
@@ -3569,6 +3570,7 @@ end
 local function StopWallbangDesync()
 	WallbangRuntime.Active = false
 	WallbangRuntime.TargetPlayer = nil
+	WallbangRuntime.ShotCFrame = nil
 
 	if WallbangRuntime.Connection then
 		pcall(function()
@@ -3632,6 +3634,7 @@ local function StartWallbangDesync(TargetPlayer)
 			WallbangRuntime.PendingRotVelocity = MyRoot.RotVelocity
 
 			MyRoot.CFrame = EnemyRoot.CFrame * CFramenew(0, -5, 0)
+			WallbangRuntime.ShotCFrame = MyRoot.CFrame
 
 			if RunService.BindToRenderStep then
 				pcall(function()
@@ -3644,6 +3647,7 @@ local function StartWallbangDesync(TargetPlayer)
 	if not OkConnection or not Connection then
 		WallbangRuntime.Active = false
 		WallbangRuntime.TargetPlayer = nil
+	WallbangRuntime.ShotCFrame = nil
 		return false, false
 	end
 
@@ -3681,7 +3685,7 @@ local function FinishWallbangShot()
 	if WallbangRuntime.StopTask and task.cancel then
 		pcall(task.cancel, WallbangRuntime.StopTask)
 	end
-	WallbangRuntime.StopTask = task.delay(0.03, function()
+	WallbangRuntime.StopTask = task.delay(0.12, function()
 		WallbangRuntime.StopTask = nil
 		StopWallbangDesync()
 	end)
@@ -3738,98 +3742,65 @@ end
 
 local function WallbangStartShooting(self, ...)
 	local Original = OriginalStartShooting
-	if not Original then
-		return nil
+	if not Original then return nil end
+	local Root = getgenv().MaDjugaHook
+	local Settings = Environment.Settings
+	local TargetPlayer, Part, Blocked, Prepared
+	local Current = Root and Root.Rivals == Environment and self and self.ClientFighter and self.ClientFighter.IsLocalPlayer
+	-- Do not relocate for a cooldown check that cannot produce a shot.
+	local Ready = not (self and type(self._shoot_cooldown) == "number" and self._shoot_cooldown > tick())
+	if Current and Ready then
+		TargetPlayer, Part = GetSilentAimTarget()
+		local IsSilent = TargetPlayer ~= nil
+		if not IsSilent and Settings.WallPenetration then TargetPlayer, Part = AcquireTarget(DuelControllerRef) end
+		local Character = LocalPlayer.Character
+		local LocalRoot = Character and Character:FindFirstChild("HumanoidRootPart")
+		if TargetPlayer and Part and LocalRoot and IsTargetStillValid(TargetPlayer, Part, DuelControllerRef) then
+			Blocked = IsBlocked(LocalRoot.Position, TargetPlayer.Character, Part)
+			if Blocked and (not Settings.WallPenetration or mathrandom(1, 100) > Settings.WallPenetrationChance) then
+				TargetPlayer, Part = nil, nil
+			elseif not Blocked and not IsSilent then
+				TargetPlayer, Part = nil, nil
+			elseif Blocked and Settings.WallPenetrationDesync and not Settings.AvoidMeleeExposure then
+				local Ok, Started = KeepWallbangAlive(TargetPlayer)
+				if Ok then
+					Prepared = true
+					if Started then task.wait(0.10) end
+				else
+					TargetPlayer, Part = nil, nil
+				end
+			end
+		else
+			TargetPlayer, Part = nil, nil
+		end
 	end
-
+	-- Warmup precedes the original call so its timestamps/cooldowns are fresh.
 	local BeforeCooldown = self and self._shoot_cooldown
 	local Results = table.pack(Original(self, ...))
 	AdjustShotCooldown(self, BeforeCooldown, Results)
-
 	local function PassThrough()
+		if Prepared then StopWallbangDesync() end
 		return table.unpack(Results, 1, Results.n)
 	end
-
-	local Root = getgenv().MaDjugaHook
-	if not Root or Root.Rivals ~= Environment then
-		return PassThrough()
-	end
-
-	local Settings = Environment.Settings
-
-	if not self or not self.ClientFighter or not self.ClientFighter.IsLocalPlayer then
-		return PassThrough()
-	end
-
-	if Results[1] ~= true or Results[2] ~= "StartShooting" then
-		return PassThrough()
-	end
-
-	local TargetPlayer, Part = GetSilentAimTarget()
-	local IsSilent = TargetPlayer ~= nil
-
-	if not IsSilent then
-		if not Settings.WallPenetration then
-			return PassThrough()
+	if not TargetPlayer or not Part or Results[1] ~= true or Results[2] ~= "StartShooting" then return PassThrough() end
+	if getgenv().MaDjugaHook ~= Root or Root.Rivals ~= Environment
+		or not IsTargetStillValid(TargetPlayer, Part, DuelControllerRef) then return PassThrough() end
+	local Origin
+	if Prepared then
+		if not WallbangRuntime.Active or WallbangRuntime.TargetPlayer ~= TargetPlayer or not WallbangRuntime.ShotCFrame then return PassThrough() end
+		local EyeHeight = 1.75
+		if type(self.ClientFighter.IsCrouching) == "function" then
+			local Ok, Crouching = pcall(self.ClientFighter.IsCrouching, self.ClientFighter)
+			if Ok and Crouching then EyeHeight = 0.25 end
 		end
-		TargetPlayer, Part = AcquireTarget(DuelControllerRef)
+		Origin = WallbangRuntime.ShotCFrame.Position + Vector3new(0, EyeHeight, 0)
 	end
-
-	if not TargetPlayer or not Part or not Part.Parent then
-		return PassThrough()
-	end
-
-	local LocalCharacter = LocalPlayer.Character
-	local LocalRoot = LocalCharacter and LocalCharacter:FindFirstChild("HumanoidRootPart")
-	if not LocalRoot then
-		return PassThrough()
-	end
-
-	local Blocked = IsBlocked(LocalRoot.Position, TargetPlayer.Character, Part)
-
-	if not IsSilent and not Blocked then
-		-- Цель видна: обычный выстрел не трогаем
-		return PassThrough()
-	end
-
-	if Blocked then
-		if not Settings.WallPenetration then
-			return PassThrough()
-		end
-
-		if mathrandom(1, 100) > Settings.WallPenetrationChance then
-			return PassThrough()
-		end
-
-		if Settings.WallPenetrationDesync and not Settings.AvoidMeleeExposure then
-			local OkAlive, StartedNow = KeepWallbangAlive(TargetPlayer)
-			if not OkAlive then
-				return PassThrough()
-			end
-
-			if StartedNow and task and task.wait then
-				task.wait(0.10)
-			end
-
-			if not WallbangRuntime.Active or not Part.Parent then
-				return PassThrough()
-			end
-		end
-	end
-
-	local OkPayload, Payload = pcall(BuildPayload, Part, Environment.Utility)
-	if not OkPayload or not Payload then
-		StopWallbangDesync()
-		return PassThrough()
-	end
-
+	local Ok, Payload = pcall(BuildPayload, Part, Environment.Utility, Origin)
+	if not Ok or not Payload then return PassThrough() end
 	Results[3] = WriteShotPayload(Results[3], Payload)
 	Results[4] = true
 	Results.n = mathmax(Results.n, 4)
-	if Blocked and Settings.WallPenetrationDesync and not Settings.AvoidMeleeExposure then
-		FinishWallbangShot()
-	end
-
+	if Prepared then FinishWallbangShot() end
 	return table.unpack(Results, 1, Results.n)
 end
 

@@ -2,8 +2,11 @@
 
 Latest changes: Misc is titled «Разное». Teleport-based wall shots are restored
 by default. Old saved no-teleport settings migrate once to the restored profile.
-The original 0.10-second preparation remains; successful shot construction
-replaces the old 0.22-second timeout with a 0.03-second post-shot release.
+The 0.10-second preparation now precedes the original shot-generation call,
+so its timestamps are created after warmup. A successful shot schedules release
+after 0.12 seconds, for roughly 0.22 seconds including the initial preparation.
+Payload origin follows the relocated root plus the standing/crouched eye offset;
+target CFrame is sampled once, and the same target is revalidated after waiting.
 This shortens the relocation window but does not guarantee invisibility,
 melee immunity or live-server hit registration. The optional no-teleport toggle
 is explicitly labeled as potentially disabling wall shots.
@@ -102,3 +105,5 @@ late-added weapons, restoration and repeated application. No live Potassium
 or in-game hit-registration test has been performed. Additional checks cover
 Misc teardown, movement settings, character lifecycle, remapped keys, immediate
 loader status destruction and the sounds browser's layering/path-copy behavior.
+
+Shot-order regression checks cover warmup-before-original, origin selection, return arity, stale target, rejected shot and cooldown pass-through. These are mocked checks; live damage registration remains unverified.
