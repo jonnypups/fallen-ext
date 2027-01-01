@@ -904,6 +904,10 @@ end
 
 Environment.Functions = {}
 
+function Environment.Functions:IsTriggerActive()
+	return Environment.Settings.Enabled and Running
+end
+
 function Environment.Functions:Exit()
 	Running = false
 	CancelLock()
@@ -6166,44 +6170,75 @@ do
 		StatusGui.ResetOnSpawn = false
 		StatusGui.Parent = parent
 
-		local function statusLabel(y, size)
+		local card = Instance.new("Frame")
+		card.Name = "Watermark"
+		card.Position = UDim2.fromOffset(14, 12)
+		card.Size = UDim2.fromOffset(0, 0)
+		card.AutomaticSize = Enum.AutomaticSize.XY
+		card.BackgroundColor3 = Color3.fromRGB(28, 22, 32)
+		card.BorderSizePixel = 0
+		card.Active = true
+		card.Parent = StatusGui
+		Instance.new("UICorner", card).CornerRadius = UDim.new(0, 9)
+		local border = Instance.new("UIStroke", card)
+		border.Color = Color3.fromRGB(136, 78, 111)
+		border.Transparency = 0.25
+		local pad = Instance.new("UIPadding", card)
+		pad.PaddingLeft = UDim.new(0, 13)
+		pad.PaddingRight = UDim.new(0, 13)
+		pad.PaddingTop = UDim.new(0, 7)
+		pad.PaddingBottom = UDim.new(0, 7)
+		local layout = Instance.new("UIListLayout", card)
+		layout.SortOrder = Enum.SortOrder.LayoutOrder
+		layout.Padding = UDim.new(0, 3)
+		Instance.new("UIDragDetector", card)
+
+		local function row(order, size, color)
 			local label = Instance.new("TextLabel")
+			label.LayoutOrder = order
+			label.Size = UDim2.fromOffset(0, size + 4)
 			label.AutomaticSize = Enum.AutomaticSize.X
-			label.Size = UDim2.fromOffset(0, 27)
-			label.Position = UDim2.fromOffset(12, y)
-			label.BackgroundColor3 = Color3.fromRGB(36, 16, 27)
-			label.BackgroundTransparency = 0.1
-			label.TextColor3 = Color3.fromRGB(249, 222, 234)
+			label.BackgroundTransparency = 1
+			label.TextColor3 = color
 			label.Font = Enum.Font.GothamMedium
 			label.TextSize = size
 			label.Text = ""
-			local padding = Instance.new("UIPadding")
-			padding.PaddingLeft = UDim.new(0, 10)
-			padding.PaddingRight = UDim.new(0, 10)
-			padding.Parent = label
-			Instance.new("UICorner", label).CornerRadius = UDim.new(0, 6)
-			label.Parent = StatusGui
+			label.Parent = card
 			return label
 		end
 
-		local brand = statusLabel(8, 14)
-		local bindings = statusLabel(39, 13)
+		local brand = row(1, 15, Color3.fromRGB(255, 210, 230))
+		brand.Text = "MaDjugaHook"
+		local details = row(2, 12, Color3.fromRGB(207, 197, 211))
+		details.Text = player.DisplayName
+		local bindings = row(3, 13, Color3.fromRGB(161, 231, 195))
+		bindings.Visible = false
+		local showBinds = true
 		local seconds, frames = 0, 0
 		StatusConnection = game:GetService("RunService").RenderStepped:Connect(function(dt)
+			local active = showBinds and Aimbot.Functions:IsTriggerActive()
+			bindings.Visible = active
+			card.Visible = brand.Visible or active
+			if active then
+				bindings.Text = "Aim  ·  " .. tostring(Aimbot.Settings.TriggerKey)
+			end
 			seconds += dt
 			frames += 1
-			if seconds < 0.5 then return end
-			brand.Text = string.format("MaDjugaHook   |   %s   |   %d FPS", player.DisplayName, math.floor(frames / seconds + 0.5))
-			bindings.Text = "Trigger   ·   " .. tostring(Aimbot.Settings.TriggerKey)
-			seconds, frames = 0, 0
+			if seconds >= 0.5 then
+				details.Text = string.format("%s   ·   %d FPS", player.DisplayName, math.floor(frames / seconds + 0.5))
+				seconds, frames = 0, 0
+			end
 		end)
 		FunctionsSection:AddToggle({
 			Name = "Show watermark", Value = true,
-			Callback = function(value) brand.Visible = value end
+			Callback = function(value)
+				brand.Visible = value
+				details.Visible = value
+			end
 		})
 		FunctionsSection:AddToggle({
-			Name = "Show keybind", Value = true,
-			Callback = function(value) bindings.Visible = value end
+			Name = "Show active keybind", Value = true,
+			Callback = function(value) showBinds = value end
 		})
 	end
 end

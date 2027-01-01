@@ -830,6 +830,10 @@ end
 
 Environment.Functions = {}
 
+function Environment.Functions:IsTriggerActive()
+	return Environment.Settings.Enabled and Running
+end
+
 function Environment.Functions:Exit()
 	Running = false
 	CancelLock()
