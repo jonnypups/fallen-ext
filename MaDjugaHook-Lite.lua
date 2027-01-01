@@ -26,45 +26,47 @@ if not loadstring then
 	error("MaDjugaHook: экзекутор не поддерживает loadstring()")
 end
 
-local function CleanupPartial()
+local function CleanupExisting()
 	local Current = getgenv().MaDjugaHook
-	if not Current or Current.Loaded then
+	if not Current then
 		return
 	end
 
-	pcall(function()
-		if Current.Configs and Current.Configs.Functions and Current.Configs.Functions.Stop then
-			Current.Configs.Functions:Stop()
-		end
-	end)
-	pcall(function()
-		if Current.Aimbot and Current.Aimbot.Functions and Current.Aimbot.Functions.Exit then
-			Current.Aimbot.Functions:Exit()
-		end
-	end)
-	pcall(function()
-		if Current.WallHack and Current.WallHack.Functions and Current.WallHack.Functions.Exit then
-			Current.WallHack.Functions:Exit()
-		end
-	end)
-	pcall(function()
-		if Current.Rivals and Current.Rivals.Functions and Current.Rivals.Functions.Exit then
-			Current.Rivals.Functions:Exit()
-		end
-	end)
+	-- Повторный запуск: полностью выгружаем прошлый экземпляр (UI, хуки, конфиги),
+	-- затем запускаемся заново. Так двойная инъекция не ломает и не крашит игру.
+	if Current.Loaded and type(Current.Shutdown) == "function" then
+		pcall(Current.Shutdown)
+	end
 
-	getgenv().MaDjugaHook = nil
+	if getgenv().MaDjugaHook == Current then
+		pcall(function()
+			if Current.Configs and Current.Configs.Functions and Current.Configs.Functions.Stop then
+				Current.Configs.Functions:Stop()
+			end
+		end)
+		pcall(function()
+			if Current.Aimbot and Current.Aimbot.Functions and Current.Aimbot.Functions.Exit then
+				Current.Aimbot.Functions:Exit()
+			end
+		end)
+		pcall(function()
+			if Current.WallHack and Current.WallHack.Functions and Current.WallHack.Functions.Exit then
+				Current.WallHack.Functions:Exit()
+			end
+		end)
+		pcall(function()
+			if Current.Rivals and Current.Rivals.Functions and Current.Rivals.Functions.Exit then
+				Current.Rivals.Functions:Exit()
+			end
+		end)
+		getgenv().MaDjugaHook = nil
+	end
 end
 
 Notify("MaDjugaHook", "Запуск...", 4)
 
--- Если прошлый запуск упал на середине, main молча выходил бы по guard'у
-CleanupPartial()
-
-if getgenv().MaDjugaHook and getgenv().MaDjugaHook.Loaded then
-	Notify("MaDjugaHook", "Уже запущен. Right Shift - открыть меню.", 5)
-	return
-end
+-- Если прошлый запуск упал на середине или скрипт запущен повторно — чистим старый экземпляр
+CleanupExisting()
 
 local MaDjugaHookModules = {}
 
@@ -305,14 +307,14 @@ local function UninstallSilentHook()
 		return
 	end
 
-	local Ok = pcall(function()
-		if type(hookmetamethod) == "function" then
-			hookmetamethod(game, "__namecall", Original)
+	if type(restorefunction) == "function" then
+		if pcall(restorefunction, Original) then
+			return
 		end
-	end)
+	end
 
-	if not Ok and type(restorefunction) == "function" then
-		pcall(restorefunction, Original)
+	if type(hookmetamethod) == "function" then
+		pcall(hookmetamethod, game, "__namecall", Original)
 	end
 end
 
@@ -2500,7 +2502,19 @@ Root.Bind = BindAPI
 
 --// Frame
 
-Library.UnloadCallback = function()
+local IsShuttingDown = false
+
+local function ShutdownHook()
+	if IsShuttingDown then
+		return
+	end
+	IsShuttingDown = true
+
+	pcall(function()
+		if Root.Bind and Root.Bind.Stop then
+			Root.Bind.Stop()
+		end
+	end)
 	pcall(function()
 		if Configs and Configs.Functions and Configs.Functions.SaveAutoNow then
 			Configs.Functions:SaveAutoNow()
@@ -2526,8 +2540,13 @@ Library.UnloadCallback = function()
 			Rivals.Functions:Exit()
 		end
 	end)
-	getgenv().MaDjugaHook = nil
+
+	if getgenv().MaDjugaHook == Root then
+		getgenv().MaDjugaHook = nil
+	end
 end
+
+Library.UnloadCallback = ShutdownHook
 
 local MainFrame = Library:CreateWindow({
 	Name = "MaDjugaHook",
@@ -3714,6 +3733,22 @@ if Root then
 	Root.SyncUI = function()
 		UpdateTriggerKeyButton()
 	end
+
+	-- Полная выгрузка экземпляра (используется при повторном запуске скрипта)
+	Root.Shutdown = function()
+		if not IsShuttingDown then
+			local Ok = pcall(function()
+				Library:Unload()
+			end)
+			if not Ok then
+				pcall(ShutdownHook)
+			end
+		end
+
+		if getgenv().MaDjugaHook == Root then
+			getgenv().MaDjugaHook = nil
+		end
+	end
 end
 
 --// Ready flag
@@ -3738,7 +3773,7 @@ if getgenv().MaDjugaHookModules == MaDjugaHookModules then
 end
 
 if not Ok then
-	CleanupPartial()
+	CleanupExisting()
 	warn("[MaDjugaHook] Ошибка запуска: " .. tostring(RunError))
 	Notify("MaDjugaHook: ошибка", tostring(RunError), 12)
 	error(RunError)
