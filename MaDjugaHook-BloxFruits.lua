@@ -321,7 +321,8 @@ function Functions:ExpandHit(remote, method, args)
         hits[#hits + 1] = hit
     end
     local originalCount, added = #hits + (modern and 1 or 0), 0
-    for _, item in ipairs(self:GetTargets(part.Position)) do
+    local candidates = self:GetTargets(part.Position)
+    for _, item in ipairs(candidates) do
         if not seen[item.Model] and #hits < 64 then
             seen[item.Model] = true
             hits[#hits + 1] = modern and { item.Model, item.Part } or item.Part
@@ -332,6 +333,8 @@ function Functions:ExpandHit(remote, method, args)
     result[2] = hits
     auraDiagnostics.Expanded = auraDiagnostics.Expanded + 1
     auraDiagnostics.Original, auraDiagnostics.Added, auraDiagnostics.LastAt = originalCount, added, os.clock()
+    auraDiagnostics.Radius = number(State.Settings.AuraRadius, 20, 1, 100)
+    auraDiagnostics.Candidates = #candidates
     auraStatus = "В исходном списке: " .. originalCount .. "; добавлено: " .. added .. " (урон не подтверждён)"
     return result
 end
@@ -350,6 +353,8 @@ function Functions:GetAuraStatus()
         .. "\nБлижайшая: " .. nearest
         .. "\nЗапросов: " .. auraDiagnostics.Requests .. "; распознано: " .. auraDiagnostics.Expanded
         .. "\nПоследний: " .. age .. "; исходных: " .. auraDiagnostics.Original .. "; добавлено: " .. auraDiagnostics.Added
+        .. "\nПри последнем запросе: радиус " .. tostring(auraDiagnostics.Radius or "—")
+        .. "; подходящих целей " .. tostring(auraDiagnostics.Candidates or "—")
         .. "\nУрон сервером не подтверждён"
 end
 function Functions:GetSavedSettings()

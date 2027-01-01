@@ -178,6 +178,7 @@ state.Settings.AuraRadius=1
 local outside=f:ExpandHit(modern,"FireServer",table.pack(npcAPart,{}))
 assert(#outside[2]==0 and f:GetAuraStatus():find("целей в нём: 0") and f:GetAuraStatus():find("добавлено: 0"))
 state.Settings.AuraRadius=20
+assert(f:GetAuraStatus():find("При последнем запросе: радиус 1;") and f:GetAuraStatus():find("Радиус: 20;"))
 assert(f:ExpandHit(new("RemoteEvent","RE/RegisterHit"),"FireServer",args)==nil)
 assert(f:ExpandHit(modern,"InvokeServer",args)==nil)
 assert(f:ExpandHit(modern,"FireServer",table.pack(npcAPart,{"unsupported"}))==nil)

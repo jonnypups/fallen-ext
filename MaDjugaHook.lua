@@ -5260,7 +5260,8 @@ function Functions:ExpandHit(remote, method, args)
         hits[#hits + 1] = hit
     end
     local originalCount, added = #hits + (modern and 1 or 0), 0
-    for _, item in ipairs(self:GetTargets(part.Position)) do
+    local candidates = self:GetTargets(part.Position)
+    for _, item in ipairs(candidates) do
         if not seen[item.Model] and #hits < 64 then
             seen[item.Model] = true
             hits[#hits + 1] = modern and { item.Model, item.Part } or item.Part
@@ -5271,6 +5272,8 @@ function Functions:ExpandHit(remote, method, args)
     result[2] = hits
     auraDiagnostics.Expanded = auraDiagnostics.Expanded + 1
     auraDiagnostics.Original, auraDiagnostics.Added, auraDiagnostics.LastAt = originalCount, added, os.clock()
+    auraDiagnostics.Radius = number(State.Settings.AuraRadius, 20, 1, 100)
+    auraDiagnostics.Candidates = #candidates
     auraStatus = "В исходном списке: " .. originalCount .. "; добавлено: " .. added .. " (урон не подтверждён)"
     return result
 end
@@ -5289,6 +5292,8 @@ function Functions:GetAuraStatus()
         .. "\nБлижайшая: " .. nearest
         .. "\nЗапросов: " .. auraDiagnostics.Requests .. "; распознано: " .. auraDiagnostics.Expanded
         .. "\nПоследний: " .. age .. "; исходных: " .. auraDiagnostics.Original .. "; добавлено: " .. auraDiagnostics.Added
+        .. "\nПри последнем запросе: радиус " .. tostring(auraDiagnostics.Radius or "—")
+        .. "; подходящих целей " .. tostring(auraDiagnostics.Candidates or "—")
         .. "\nУрон сервером не подтверждён"
 end
 function Functions:GetSavedSettings()
@@ -5826,9 +5831,86 @@ if IsBloxFruits and BloxFruits then
     widgets.AuraRadius.Default = 20
     toggle(auraSection, "AffectNPCs", "NPC", nil, true)
     toggle(auraSection, "AffectPlayers", "Игроки", nil, true)
-    auraSection:AddButton({ Name = "Диагностика Killaura", Callback = function()
-        notify(functions:GetAuraStatus())
-    end })
+    local diagnosticPanel
+    local function showAuraDiagnostics()
+        if diagnosticPanel then diagnosticPanel:Destroy() end
+        diagnosticPanel = Instance.new("Frame")
+        diagnosticPanel.Name = "BloxFruitsDiagnostics"
+        diagnosticPanel.AnchorPoint = Vector2.new(0.5, 0.5)
+        diagnosticPanel.Position = UDim2.fromScale(0.5, 0.5)
+        diagnosticPanel.Size = UDim2.fromOffset(math.min(620, Viewport.X - 24), math.min(360, Viewport.Y - 24))
+        diagnosticPanel.BackgroundColor3 = Color3.fromRGB(28, 17, 26)
+        diagnosticPanel.BorderSizePixel = 0
+        diagnosticPanel.ZIndex = 200
+        diagnosticPanel.Parent = MenuGui
+        local corner = Instance.new("UICorner")
+        corner.CornerRadius = UDim.new(0, 8)
+        corner.Parent = diagnosticPanel
+        local title = Instance.new("TextLabel")
+        title.BackgroundTransparency = 1
+        title.Position = UDim2.fromOffset(14, 8)
+        title.Size = UDim2.new(1, -56, 0, 28)
+        title.Font = Enum.Font.Code
+        title.TextSize = 17
+        title.TextXAlignment = Enum.TextXAlignment.Left
+        title.TextColor3 = Color3.fromRGB(245, 220, 235)
+        title.Text = "Blox Fruits · Диагностика Killaura"
+        title.ZIndex = 201
+        title.Parent = diagnosticPanel
+        local scroll = Instance.new("ScrollingFrame")
+        scroll.Position = UDim2.fromOffset(14, 44)
+        scroll.Size = UDim2.new(1, -28, 1, -100)
+        scroll.BackgroundTransparency = 1
+        scroll.BorderSizePixel = 0
+        scroll.ScrollBarThickness = 5
+        scroll.CanvasSize = UDim2.fromOffset(0, 0)
+        scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+        scroll.ZIndex = 201
+        scroll.Parent = diagnosticPanel
+        local text = Instance.new("TextLabel")
+        text.Size = UDim2.new(1, -10, 0, 0)
+        text.AutomaticSize = Enum.AutomaticSize.Y
+        text.BackgroundTransparency = 1
+        text.Font = Enum.Font.Code
+        text.TextSize = 14
+        text.TextWrapped = true
+        text.TextXAlignment = Enum.TextXAlignment.Left
+        text.TextYAlignment = Enum.TextYAlignment.Top
+        text.TextColor3 = Color3.fromRGB(240, 230, 240)
+        text.ZIndex = 202
+        text.Parent = scroll
+        local report = functions:GetAuraStatus()
+        text.Text = report
+        local function button(label, position, size, callback)
+            local item = Instance.new("TextButton")
+            item.Position = position
+            item.Size = size
+            item.BackgroundColor3 = Color3.fromRGB(85, 37, 65)
+            item.TextColor3 = Color3.fromRGB(255, 240, 250)
+            item.Font = Enum.Font.Code
+            item.TextSize = 14
+            item.Text = label
+            item.ZIndex = 203
+            item.Parent = diagnosticPanel
+            item.Activated:Connect(callback)
+        end
+        button("×", UDim2.new(1, -38, 0, 8), UDim2.fromOffset(28, 28), function()
+            diagnosticPanel:Destroy()
+            diagnosticPanel = nil
+        end)
+        button("Обновить", UDim2.new(0, 14, 1, -44), UDim2.new(0.46, 0, 0, 32), function()
+            report = functions:GetAuraStatus()
+            text.Text = report
+        end)
+        button("Скопировать", UDim2.new(0.51, 0, 1, -44), UDim2.new(0.46, 0, 0, 32), function()
+            if type(setclipboard) == "function" then
+                local ok = pcall(setclipboard, report)
+                if not ok then notify("Не удалось скопировать диагностику") end
+            else notify("Экзекутор не поддерживает setclipboard") end
+        end)
+    end
+
+    auraSection:AddButton({ Name = "Диагностика Killaura", Callback = showAuraDiagnostics })
     auraSection:AddLabel({ Name = "Радиус выбирает цели; урон проверяет сервер" })
     auraSection:AddLabel({ Name = "Для мечей и ближнего боя; без автоатаки" })
     auraSection:AddLabel({ Name = "Урон и ограничения PvP проверяет сервер" })
