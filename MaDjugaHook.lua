@@ -6244,35 +6244,100 @@ do
 end
 
 do
-	local source = ""
-	FunctionsSection:AddTextbox({
-		Name = "Sound asset ID or local audio path", Value = "",
-		Callback = function(value) source = tostring(value or ""):match("^%s*(.-)%s*$") end
-	})
-	FunctionsSection:AddButton({
-		Name = "Load and preview sound",
+	local folder = "MaDjugaHook/sounds"
+	local preferences = "MaDjugaHook/sound-choices.json"
+	local json = game:GetService("HttpService")
+	local choices = {}
+	local section = FunctionsTab:CreateSection({ Name = "Sounds" })
+
+	local function prepareFolder()
+		if type(makefolder) == "function" then
+			pcall(makefolder, "MaDjugaHook")
+			pcall(makefolder, folder)
+		end
+	end
+
+	if type(readfile) == "function" then
+		local ok, saved = pcall(function() return json:JSONDecode(readfile(preferences)) end)
+		if ok and type(saved) == "table" then choices = saved end
+	end
+
+	section:AddButton({
+		Name = "Open sounds folder",
 		Callback = function()
-			local id = source:match("^%d+$") or source:match("^rbxassetid://(%d+)$")
-			local uri
-			if id then
-				uri = "rbxassetid://" .. id
-			elseif source ~= "" and type(getcustomasset) == "function" then
-				local ok, result = pcall(getcustomasset, source)
-				if ok and type(result) == "string" then uri = result end
+			prepareFolder()
+			if type(openfolder) == "function" then
+				local ok, result = pcall(openfolder, folder)
+				if ok and result ~= false then return end
 			end
-			if not uri then
-				Notify("Sound", "Enter an audio asset ID or a supported local audio path.", 4)
-				return
-			end
-			if not PreviewSound then
-				PreviewSound = Instance.new("Sound")
-				PreviewSound.Parent = game:GetService("SoundService")
-			end
-			PreviewSound:Stop()
-			PreviewSound.SoundId = uri
-			PreviewSound:Play()
+			Notify("Sounds", "Folder: workspace/" .. folder, 8)
 		end
 	})
+
+	local function preview(source)
+		local id = source:match("^%d+$") or source:match("^rbxassetid://(%d+)$")
+		local uri
+		if id then
+			uri = "rbxassetid://" .. id
+		elseif source ~= "" and type(getcustomasset) == "function" then
+			local path = source
+			if not source:find("[/\\]") then path = folder .. "/" .. source end
+			local ok, value = pcall(getcustomasset, path)
+			if ok and type(value) == "string" then uri = value end
+		end
+		if not uri then
+			Notify("Sounds", "Select an audio file or enter a Roblox audio ID.", 4)
+			return
+		end
+		if not PreviewSound then
+			PreviewSound = Instance.new("Sound", game:GetService("SoundService"))
+		end
+		PreviewSound:Stop()
+		PreviewSound.SoundId = uri
+		PreviewSound:Play()
+	end
+
+	prepareFolder()
+	local files = {}
+	if type(listfiles) == "function" then
+		local ok, paths = pcall(listfiles, folder)
+		if ok and type(paths) == "table" then
+			for _, path in ipairs(paths) do
+				local name = tostring(path):match("[^/\\]+$")
+				local ext = name and name:lower():match("%.([a-z0-9]+)$")
+				if ext == "mp3" or ext == "ogg" or ext == "wav" then
+					table.insert(files, name)
+				end
+			end
+			table.sort(files)
+		end
+	end
+
+	local function addChoice(key, title)
+		if type(choices[key]) ~= "string" then choices[key] = "" end
+		local function selectSound(value)
+			if type(value) ~= "string" or choices[key] == value then return end
+			choices[key] = value
+			if type(writefile) == "function" then
+				local ok = pcall(function() writefile(preferences, json:JSONEncode(choices)) end)
+				if not ok then Notify("Sounds", "Could not save sound choices.", 4) end
+			end
+		end
+		local box = section:AddTextbox({ Name = title .. " file or asset ID", Value = choices[key], Callback = selectSound })
+		if #files > 0 then
+			section:AddDropdown({
+				Name = title .. " library", List = files, Value = choices[key],
+				Callback = function(value)
+					selectSound(value)
+					if box and box.Set then box:Set(value) end
+				end
+			})
+		end
+		section:AddButton({ Name = "Preview " .. title, Callback = function() preview(choices[key]) end })
+	end
+	addChoice("head", "Headshot")
+	addChoice("body", "Body hit")
+	addChoice("kill", "Kill")
 end
 
 --// Functions / Functions
