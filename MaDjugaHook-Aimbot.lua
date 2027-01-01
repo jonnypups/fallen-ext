@@ -234,14 +234,14 @@ local function UninstallSilentHook()
 		return
 	end
 
-	local Ok = pcall(function()
-		if type(hookmetamethod) == "function" then
-			hookmetamethod(game, "__namecall", Original)
+	if type(restorefunction) == "function" then
+		if pcall(restorefunction, Original) then
+			return
 		end
-	end)
+	end
 
-	if not Ok and type(restorefunction) == "function" then
-		pcall(restorefunction, Original)
+	if type(hookmetamethod) == "function" then
+		pcall(hookmetamethod, game, "__namecall", Original)
 	end
 end
 
