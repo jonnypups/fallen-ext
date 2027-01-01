@@ -84,7 +84,9 @@ local function CreateDefaultSettings()
 		WallPenetrationAimPart = "Smart", -- Smart / Head / UpperTorso / LowerTorso / HumanoidRootPart
 		WallPenetrationTeamCheck = true, -- не стрелять по союзникам
 		WallPenetrationSticky = true, -- держать выбранную цель, пока она валидна
-		WallPenetrationDesync = true -- позиционный трюк для засчитывания выстрела
+		WallPenetrationDesync = true, -- позиционный трюк для засчитывания выстрела
+		SpreadMultiplier = 1, -- множитель разброса оружия: 0 = без разброса, 1 = как в игре
+		RecoilMultiplier = 1 -- множитель отдачи оружия: 0 = без отдачи, 1 = как в игре
 	}
 end
 
@@ -134,6 +136,168 @@ local function SafeRequire(Module)
 	end
 
 	return nil
+end
+
+--// Weapon modifiers (разброс и отдача)
+--
+-- Клиент Rivals хранит параметры каждого оружия в общей таблице
+-- ReplicatedStorage.Modules.ItemLibrary.Items[Name] (Info предмета).
+-- Gun / ClientItem читают оттуда ShootSpread, QuickShotSpread, ShootRecoil и т.д.
+-- Мы запоминаем исходные значения и умножаем их на множители из настроек:
+--   SpreadMultiplier = 0 -> разброс нулевой, 1 -> как в игре;
+--   RecoilMultiplier = 0 -> отдача нулевая, 1 -> как в игре.
+-- При Exit / ResetSettings / возврате ползунков к 1 исходные значения возвращаются.
+
+local SPREAD_FIELDS = {
+	"ShootSpread",
+	"QuickShotSpread",
+	"ShootSpreadPerVelocityUnit",
+	"ShootSpreadPerVelocityLimit"
+}
+
+local RECOIL_FIELDS = {
+	"ShootRecoil",
+	"ShootCameraDisplacementRecoil",
+	"ShootCameraDisplacementRecoilWhileAiming"
+}
+
+local WeaponState = {
+	Library = nil, -- то, что вернул require(ItemLibrary)
+	Originals = {}, -- [Info] = { [Field] = исходное значение }
+	Patched = {}, -- список Info-таблиц, куда мы писали
+	Resolved = false,
+	LastAttempt = -mathhuge
+}
+
+local function RestoreWeaponModifiers()
+	if #WeaponState.Patched == 0 then
+		return
+	end
+
+	for Index = #WeaponState.Patched, 1, -1 do
+		local Info = WeaponState.Patched[Index]
+		local Originals = WeaponState.Originals[Info]
+		if Originals then
+			pcall(function()
+				for Field, Value in pairs(Originals) do
+					Info[Field] = Value
+				end
+			end)
+		end
+	end
+
+	WeaponState.Patched = {}
+end
+
+local function ResolveItemLibrary()
+	if WeaponState.Resolved then
+		return WeaponState.Library
+	end
+
+	local Now = os.clock()
+	if Now - WeaponState.LastAttempt < 1 then
+		return nil
+	end
+	WeaponState.LastAttempt = Now
+
+	local RSModules = ReplicatedStorage and ReplicatedStorage:FindFirstChild("Modules")
+	local ItemLibraryScript = RSModules and RSModules:FindFirstChild("ItemLibrary")
+	local Library = SafeRequire(ItemLibraryScript)
+
+	if type(Library) ~= "table" or type(Library.Items) ~= "table" then
+		return nil
+	end
+
+	if WeaponState.Library ~= Library then
+		WeaponState.Originals = {}
+		WeaponState.Patched = {}
+	end
+
+	WeaponState.Library = Library
+	WeaponState.Resolved = true
+	return Library
+end
+
+local function ApplyWeaponModifiers()
+	local Settings = Environment.Settings
+
+	local Spread = tonumber(Settings.SpreadMultiplier) or 1
+	if Spread < 0 then
+		Spread = 0
+	elseif Spread > 1 then
+		Spread = 1
+	end
+
+	local Recoil = tonumber(Settings.RecoilMultiplier) or 1
+	if Recoil < 0 then
+		Recoil = 0
+	elseif Recoil > 1 then
+		Recoil = 1
+	end
+
+	-- Всегда возвращаем исходные значения, затем применяем множители заново:
+	-- так значения не «перемножаются» при каждом вызове.
+	RestoreWeaponModifiers()
+
+	if Spread == 1 and Recoil == 1 then
+		return true
+	end
+
+	local Library = ResolveItemLibrary()
+	if not Library then
+		return false
+	end
+
+	local Ok = pcall(function()
+		for _, Info in pairs(Library.Items) do
+			if type(Info) == "table" then
+				local Originals = WeaponState.Originals[Info]
+				if not Originals then
+					Originals = {}
+					for _, Field in ipairs(SPREAD_FIELDS) do
+						if type(Info[Field]) == "number" then
+							Originals[Field] = Info[Field]
+						end
+					end
+					for _, Field in ipairs(RECOIL_FIELDS) do
+						if type(Info[Field]) == "number" then
+							Originals[Field] = Info[Field]
+						end
+					end
+					WeaponState.Originals[Info] = Originals
+				end
+
+				local Any = false
+
+				for _, Field in ipairs(SPREAD_FIELDS) do
+					local Base = Originals[Field]
+					if Base then
+						Info[Field] = Base * Spread
+						Any = true
+					end
+				end
+
+				for _, Field in ipairs(RECOIL_FIELDS) do
+					local Base = Originals[Field]
+					if Base then
+						Info[Field] = Base * Recoil
+						Any = true
+					end
+				end
+
+				if Any then
+					WeaponState.Patched[#WeaponState.Patched + 1] = Info
+				end
+			end
+		end
+	end)
+
+	if not Ok then
+		RestoreWeaponModifiers()
+		return false
+	end
+
+	return true
 end
 
 local function ResolveGameModules()
@@ -731,6 +895,8 @@ local function TryInstallHook()
 	ActiveGun = Gun
 	Environment.Hooked = true
 	Environment.Available = true
+
+	pcall(ApplyWeaponModifiers)
 	return true
 end
 
@@ -769,17 +935,24 @@ local function ConnectWatcher()
 
 	pcall(function()
 		Environment.WatcherConnection = RunService.Heartbeat:Connect(function()
-			if Environment.Hooked then
-				return
-			end
-
 			local Now = os.clock()
 			if Now - LastInstallAttempt < 1 then
 				return
 			end
 			LastInstallAttempt = Now
 
-			pcall(TryInstallHook)
+			if not Environment.Hooked then
+				pcall(TryInstallHook)
+			end
+
+			-- ItemLibrary мог ещё не успеть загрузиться к моменту включения
+			-- ползунков: пробуем применить модификаторы разброса/отдачи.
+			if not WeaponState.Resolved then
+				local Settings = Environment.Settings
+				if (Settings.SpreadMultiplier or 1) ~= 1 or (Settings.RecoilMultiplier or 1) ~= 1 then
+					pcall(ApplyWeaponModifiers)
+				end
+			end
 		end)
 	end)
 end
@@ -797,6 +970,13 @@ function Environment.Functions:Exit()
 	RemoveHook()
 	StopWallbangDesync()
 
+	-- Возвращаем оружию исходные разброс и отдачу
+	RestoreWeaponModifiers()
+	WeaponState.Originals = {}
+	WeaponState.Library = nil
+	WeaponState.Resolved = false
+	WeaponState.LastAttempt = -mathhuge
+
 	if getgenv().MaDjugaHook and getgenv().MaDjugaHook.Rivals == Environment then
 		getgenv().MaDjugaHook.Rivals = nil
 	end
@@ -812,6 +992,13 @@ end
 function Environment.Functions:ResetSettings()
 	StopWallbangDesync()
 	Environment.Settings = CreateDefaultSettings()
+
+	-- Множители сброшены к 1 -> возвращаем исходные значения ItemLibrary
+	RestoreWeaponModifiers()
+	WeaponState.Originals = {}
+	WeaponState.Library = nil
+	WeaponState.Resolved = false
+	WeaponState.LastAttempt = -mathhuge
 end
 
 function Environment.Functions:SyncState()
@@ -822,6 +1009,8 @@ function Environment.Functions:SyncState()
 	if not Environment.Hooked then
 		pcall(TryInstallHook)
 	end
+
+	pcall(ApplyWeaponModifiers)
 end
 
 --// Start
