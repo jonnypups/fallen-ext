@@ -102,7 +102,7 @@ if not Ok then
 	warn("[MaDjugaHook] " .. State.Error)
 	return
 end
-Report("Loaded. Right Shift opens the menu.")
+Report("Loaded. Menu opened; Insert / Right Shift / MENU button.")
 task.delay(8, function()
 	if State.Gui then pcall(function() State.Gui:Destroy() end) end
 end)

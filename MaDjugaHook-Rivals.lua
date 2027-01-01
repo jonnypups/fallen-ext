@@ -313,7 +313,7 @@ local function ApplyWeaponModifiers()
 						Originals[ACCURACY_FIELD] = Info[ACCURACY_FIELD]
 					end
 					local Spam = Info.InputSpammingEnabled
-					if type(Spam) == "table" and type(Spam.StartShooting) == "number" then
+					if type(Spam) == "table" and (type(Spam.StartShooting) == "number" or Spam.StartShooting == false) then
 						Originals[SPAM_FIELD] = Spam.StartShooting
 					end
 					WeaponState.Originals[Info] = Originals
@@ -359,7 +359,12 @@ local function ApplyWeaponModifiers()
 
 				-- Автоматические очереди: ускоряем и задержку повторного ввода
 				local BaseSpam = Originals[SPAM_FIELD]
-				if BaseSpam and BaseSpam > 0 then
+				if BaseSpam == false and FireRate > 1 then
+					-- Semi-auto weapons disable held-input repetition with false.
+					local Delay = Originals.ShootCooldown or Originals.QuickShotCooldown or MIN_COOLDOWN
+					Info.InputSpammingEnabled.StartShooting = mathmax(MIN_COOLDOWN, Delay / FireRate)
+					Any = true
+				elseif type(BaseSpam) == "number" and BaseSpam > 0 then
 					local Scaled = BaseSpam / FireRate
 					if Scaled < MIN_COOLDOWN then
 						Scaled = MIN_COOLDOWN
@@ -866,6 +871,29 @@ local function GetSilentAimTarget()
 	return nil
 end
 
+-- Some equipped guns cache their own cooldown independently of ItemLibrary.
+local function AdjustShotCooldown(Item, BeforeCooldown, Results)
+	if not Item or not Item.ClientFighter or not Item.ClientFighter.IsLocalPlayer
+		or Results[1] ~= true or Results[2] ~= "StartShooting" then
+		return
+	end
+	local Rate = tonumber(Environment.Settings.FireRateMultiplier) or 1
+	if Rate ~= Rate or Rate <= 1 then return end
+	Rate = math.min(Rate, 5)
+	local After = Item._shoot_cooldown
+	if type(After) ~= "number" or After == BeforeCooldown then return end
+	local Now = tick()
+	local Remaining = After - Now
+	if Remaining <= 0 or Remaining > 60 then return end
+	local Info = Item.Info
+	local Originals = type(Info) == "table" and WeaponState.Originals[Info]
+	local Base = Originals and Originals.ShootCooldown
+	if not Base and type(Info) == "table" then Base = Info.ShootCooldown end
+	-- Clamp to the scaled baseline; never divide an already scaled timer twice.
+	local Delay = type(Base) == "number" and Base > 0 and Base / Rate or Remaining / Rate
+	Item._shoot_cooldown = Now + math.min(Remaining, mathmax(MIN_COOLDOWN, Delay))
+end
+
 --// Wallbang StartShooting wrapper
 
 local function WallbangStartShooting(self, ...)
@@ -874,7 +902,9 @@ local function WallbangStartShooting(self, ...)
 		return nil
 	end
 
+	local BeforeCooldown = self and self._shoot_cooldown
 	local Results = table.pack(Original(self, ...))
+	AdjustShotCooldown(self, BeforeCooldown, Results)
 
 	local function PassThrough()
 		return table.unpack(Results, 1, Results.n)
@@ -1039,11 +1069,10 @@ local function ConnectWatcher()
 
 			-- ItemLibrary мог ещё не успеть загрузиться к моменту включения
 			-- ползунков: пробуем применить модификаторы разброса/отдачи.
-			if not WeaponState.Resolved then
-				local Settings = Environment.Settings
-				if (Settings.SpreadMultiplier or 1) ~= 1 or (Settings.RecoilMultiplier or 1) ~= 1 or (Settings.FireRateMultiplier or 1) ~= 1 then
-					pcall(ApplyWeaponModifiers)
-				end
+			local Settings = Environment.Settings
+			if (Settings.SpreadMultiplier or 1) ~= 1 or (Settings.RecoilMultiplier or 1) ~= 1 or (Settings.FireRateMultiplier or 1) ~= 1 then
+				-- Item entries can arrive after the initial library resolve.
+				pcall(ApplyWeaponModifiers)
 			end
 		end)
 	end)

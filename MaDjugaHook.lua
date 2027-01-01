@@ -41,6 +41,9 @@ local function CleanupExisting()
 
 	if getgenv().MaDjugaHook == Current then
 		pcall(function()
+			if Current.UI and Current.UI.Destroy then Current.UI.Destroy() end
+		end)
+		pcall(function()
 			if Current.Configs and Current.Configs.Functions and Current.Configs.Functions.Stop then
 				Current.Configs.Functions:Stop()
 			end
@@ -3133,7 +3136,7 @@ local function ApplyWeaponModifiers()
 						Originals[ACCURACY_FIELD] = Info[ACCURACY_FIELD]
 					end
 					local Spam = Info.InputSpammingEnabled
-					if type(Spam) == "table" and type(Spam.StartShooting) == "number" then
+					if type(Spam) == "table" and (type(Spam.StartShooting) == "number" or Spam.StartShooting == false) then
 						Originals[SPAM_FIELD] = Spam.StartShooting
 					end
 					WeaponState.Originals[Info] = Originals
@@ -3179,7 +3182,12 @@ local function ApplyWeaponModifiers()
 
 				-- Автоматические очереди: ускоряем и задержку повторного ввода
 				local BaseSpam = Originals[SPAM_FIELD]
-				if BaseSpam and BaseSpam > 0 then
+				if BaseSpam == false and FireRate > 1 then
+					-- Semi-auto weapons disable held-input repetition with false.
+					local Delay = Originals.ShootCooldown or Originals.QuickShotCooldown or MIN_COOLDOWN
+					Info.InputSpammingEnabled.StartShooting = mathmax(MIN_COOLDOWN, Delay / FireRate)
+					Any = true
+				elseif type(BaseSpam) == "number" and BaseSpam > 0 then
 					local Scaled = BaseSpam / FireRate
 					if Scaled < MIN_COOLDOWN then
 						Scaled = MIN_COOLDOWN
@@ -3686,6 +3694,29 @@ local function GetSilentAimTarget()
 	return nil
 end
 
+-- Some equipped guns cache their own cooldown independently of ItemLibrary.
+local function AdjustShotCooldown(Item, BeforeCooldown, Results)
+	if not Item or not Item.ClientFighter or not Item.ClientFighter.IsLocalPlayer
+		or Results[1] ~= true or Results[2] ~= "StartShooting" then
+		return
+	end
+	local Rate = tonumber(Environment.Settings.FireRateMultiplier) or 1
+	if Rate ~= Rate or Rate <= 1 then return end
+	Rate = math.min(Rate, 5)
+	local After = Item._shoot_cooldown
+	if type(After) ~= "number" or After == BeforeCooldown then return end
+	local Now = tick()
+	local Remaining = After - Now
+	if Remaining <= 0 or Remaining > 60 then return end
+	local Info = Item.Info
+	local Originals = type(Info) == "table" and WeaponState.Originals[Info]
+	local Base = Originals and Originals.ShootCooldown
+	if not Base and type(Info) == "table" then Base = Info.ShootCooldown end
+	-- Clamp to the scaled baseline; never divide an already scaled timer twice.
+	local Delay = type(Base) == "number" and Base > 0 and Base / Rate or Remaining / Rate
+	Item._shoot_cooldown = Now + math.min(Remaining, mathmax(MIN_COOLDOWN, Delay))
+end
+
 --// Wallbang StartShooting wrapper
 
 local function WallbangStartShooting(self, ...)
@@ -3694,7 +3725,9 @@ local function WallbangStartShooting(self, ...)
 		return nil
 	end
 
+	local BeforeCooldown = self and self._shoot_cooldown
 	local Results = table.pack(Original(self, ...))
+	AdjustShotCooldown(self, BeforeCooldown, Results)
 
 	local function PassThrough()
 		return table.unpack(Results, 1, Results.n)
@@ -3859,11 +3892,10 @@ local function ConnectWatcher()
 
 			-- ItemLibrary мог ещё не успеть загрузиться к моменту включения
 			-- ползунков: пробуем применить модификаторы разброса/отдачи.
-			if not WeaponState.Resolved then
-				local Settings = Environment.Settings
-				if (Settings.SpreadMultiplier or 1) ~= 1 or (Settings.RecoilMultiplier or 1) ~= 1 or (Settings.FireRateMultiplier or 1) ~= 1 then
-					pcall(ApplyWeaponModifiers)
-				end
+			local Settings = Environment.Settings
+			if (Settings.SpreadMultiplier or 1) ~= 1 or (Settings.RecoilMultiplier or 1) ~= 1 or (Settings.FireRateMultiplier or 1) ~= 1 then
+				-- Item entries can arrive after the initial library resolve.
+				pcall(ApplyWeaponModifiers)
 			end
 		end)
 	end)
@@ -4894,7 +4926,10 @@ Root.Bind = BindAPI
 local IsShuttingDown = false
 
 local StatusGui, StatusConnection, PreviewSound
+local MenuToggleGui, MenuInputConnection
 local function ShutdownHook()
+	if MenuInputConnection then MenuInputConnection:Disconnect() end
+	if MenuToggleGui then MenuToggleGui:Destroy() end
 	if StatusConnection then StatusConnection:Disconnect() end
 	if StatusGui then StatusGui:Destroy() end
 	if PreviewSound then PreviewSound:Destroy() end
@@ -4951,6 +4986,69 @@ local MainFrame = Library:CreateWindow({
 	Background = "",
 	Theme = [[{"__Designer.Colors.topGradient":"24101B","__Designer.Colors.section":"E24C8A","__Designer.Colors.hoveredOptionBottom":"C93B77","__Designer.Background.ImageAssetID":"rbxassetid://4427304036","__Designer.Colors.selectedOption":"7A2C4F","__Designer.Colors.unselectedOption":"24101B","__Designer.Files.WorkspaceFile":"MaDjugaHook","__Designer.Colors.unhoveredOptionTop":"2A1220","__Designer.Colors.outerBorder":"5A2340","__Designer.Background.ImageColor":"E24C8A","__Designer.Colors.tabText":"D9A7BC","__Designer.Colors.elementBorder":"2E1422","__Designer.Background.ImageTransparency":100,"__Designer.Colors.background":"1A0B13","__Designer.Colors.innerBorder":"3A1B2C","__Designer.Colors.bottomGradient":"1A0B13","__Designer.Colors.sectionBackground":"2B1320","__Designer.Colors.hoveredOptionTop":"E24C8A","__Designer.Colors.otherElementText":"A86B86","__Designer.Colors.main":"E24C8A","__Designer.Colors.elementText":"EADCE2","__Designer.Colors.unhoveredOptionBottom":"1F0D17","__Designer.Background.UseBackgroundImage":false}]]
 })
+
+-- Keep the menu in the same renderable PlayerGui as our status card.
+local MenuGui = Library.MainScreenGui
+assert(typeof(MenuGui) == "Instance" and MenuGui:IsA("ScreenGui"), "UI library returned no ScreenGui")
+local MenuFrame = MenuGui:FindFirstChild("main")
+assert(MenuFrame and MenuFrame:IsA("GuiObject"), "UI library returned no main frame")
+local Player = game:GetService("Players").LocalPlayer
+local PlayerGui = Player and Player:FindFirstChildOfClass("PlayerGui")
+assert(PlayerGui, "PlayerGui is not ready")
+MenuGui.Parent = PlayerGui
+Library.gui_parent = PlayerGui
+MenuGui.Enabled = true
+MenuGui.ResetOnSpawn = false
+MenuGui.IgnoreGuiInset = true
+MenuGui.DisplayOrder = 999500
+MenuFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+MenuFrame.Position = UDim2.fromScale(0.5, 0.5)
+MenuFrame.Visible = true
+
+MenuToggleGui = Instance.new("ScreenGui")
+MenuToggleGui.Name = "MaDjugaHook_MenuButton"
+MenuToggleGui.ResetOnSpawn = false
+MenuToggleGui.DisplayOrder = 1000001
+MenuToggleGui.Parent = PlayerGui
+local MenuButton = Instance.new("TextButton")
+MenuButton.Size = UDim2.fromOffset(150, 36)
+MenuButton.Position = UDim2.new(1, -166, 0, 80)
+MenuButton.BackgroundColor3 = Color3.fromRGB(57, 34, 50)
+MenuButton.TextColor3 = Color3.fromRGB(249, 222, 234)
+MenuButton.TextSize = 16
+MenuButton.Text = "MENU [Insert]"
+MenuButton.Parent = MenuToggleGui
+
+local MenuOpen = true
+local function SetMenuVisible(Visible)
+	if IsShuttingDown then return end
+	MenuOpen = Visible == true
+	MenuGui.Enabled = true
+	MenuFrame.Visible = MenuOpen
+	MenuButton.Text = MenuOpen and "HIDE MENU [Insert]" or "OPEN MENU [Insert]"
+end
+Root.UI = {
+	Show = function() SetMenuVisible(true) end,
+	Hide = function() SetMenuVisible(false) end,
+	Destroy = function()
+		if MenuInputConnection then MenuInputConnection:Disconnect() end
+		if MenuToggleGui then MenuToggleGui:Destroy() end
+		MenuGui:Destroy()
+	end,
+	IsReady = function()
+		return MenuGui.Parent == PlayerGui and MenuGui.Enabled and MenuFrame.Parent == MenuGui
+	end,
+}
+MenuButton.Activated:Connect(function() SetMenuVisible(not MenuOpen) end)
+MenuInputConnection = UserInputService.InputBegan:Connect(function(Input)
+	if IsShuttingDown or UserInputService:GetFocusedTextBox() or BindState.Active then return end
+	if Input.KeyCode == Enum.KeyCode.Insert or Input.KeyCode == Enum.KeyCode.RightShift then
+		local NextVisible = not MenuOpen
+		-- The legacy library also handles Right Shift; apply the requested state last.
+		task.defer(function() SetMenuVisible(NextVisible) end)
+	end
+end)
+SetMenuVisible(true)
 
 --// Tabs
 
@@ -6519,6 +6617,8 @@ end
 --// Ready flag
 
 if getgenv().MaDjugaHook then
+	assert(Root.UI and Root.UI.IsReady(), "Menu GUI did not remain attached")
+	Root.UI.Show()
 	getgenv().MaDjugaHook.Loaded = true
 end
 ]===]
@@ -6544,4 +6644,4 @@ if not Ok then
 	error(RunError)
 end
 
-Notify("MaDjugaHook", "Загружено. Right Shift - меню.", 5)
+Notify("MaDjugaHook", "Загружено. Меню открыто; Insert / Right Shift / MENU.", 5)
