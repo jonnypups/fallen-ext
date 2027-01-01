@@ -4948,6 +4948,7 @@ local function stop(message)
     local wasEnabled = Controller.Settings.Enabled
     Controller.Settings.Enabled = false
     if connection then connection:Disconnect() connection = nil end
+    if adapter and type(adapter.Release) == "function" then pcall(adapter.Release) end
     status = message or "Выключено"
     if wasEnabled and type(Controller.OnDisabled) == "function" then pcall(Controller.OnDisabled, status) end
 end
@@ -4995,7 +4996,12 @@ local function step()
         nextAllowed = now + Controller.Settings.Cooldown
         local sent, accepted = pcall(current.Parry, sample)
         if epoch == generation and (not sent or accepted ~= true) then
-            stop("Парирование не подтверждено: функция отключена")
+            local reason
+            if type(current.GetStatus) == "function" then
+                local readOk, value = pcall(current.GetStatus)
+                if readOk and type(value) == "string" then reason = value end
+            end
+            stop(reason or "Парирование не подтверждено: функция отключена")
         end
     end
     busy = false
@@ -5014,7 +5020,8 @@ function Functions:BindAdapter(value)
     end
     local ok, supported = pcall(value.SupportsGame)
     if not ok or supported ~= true then status = "Адаптер не поддерживает эту игру" return false end
-    adapter = { Read = value.Read, Parry = value.Parry, SupportsGame = value.SupportsGame }
+    adapter = { Read = value.Read, Parry = value.Parry, SupportsGame = value.SupportsGame,
+        Release = value.Release, GetStatus = value.GetStatus }
     status = "Выключено: адаптер подключён"
     return true
 end
@@ -5033,7 +5040,13 @@ function Functions:SetEnabled(enabled)
     return true
 end
 
-function Functions:GetStatus() return status end
+function Functions:GetStatus()
+    if Controller.Settings.Enabled and adapter and type(adapter.GetStatus) == "function" then
+        local ok, value = pcall(adapter.GetStatus)
+        if ok and type(value) == "string" then return "Включено: " .. value end
+    end
+    return status
+end
 function Functions:ResetSettings()
     stop()
     Controller.Settings.LeadTime = 0.15
@@ -5045,6 +5058,113 @@ function Functions:Exit()
     exited = true
     adapter = nil
 end
+
+]===]
+
+MaDjugaHookModules.BladeBallAdapter = [===[
+-- Blade Ball runtime adapter. Only reads validated instances; parry uses the game's F control.
+local Root = getgenv().MaDjugaHook
+if not Root or not Root.BladeBall then return end
+local Players = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
+local Input = game:GetService("UserInputService")
+local LocalPlayer = Players.LocalPlayer
+local VirtualInput = game:GetService("VirtualInputManager")
+local tracked, targetConnection, previousPosition, previousTime
+local attack = 0
+local releaseTask, keyDown
+local status = "Ожидание мяча"
+
+local function release()
+    if releaseTask then pcall(task.cancel, releaseTask) releaseTask = nil end
+    if keyDown then
+        keyDown = false
+        pcall(function() VirtualInput:SendKeyEvent(false, Enum.KeyCode.F, false, game) end)
+    end
+end
+
+local function disconnectBall()
+    if targetConnection then targetConnection:Disconnect() targetConnection = nil end
+    tracked, previousPosition, previousTime = nil, nil, nil
+end
+
+local adapter = {}
+function adapter.SupportsGame()
+    return game.GameId == 4777817887 or game.PlaceId == 13772394625
+end
+function adapter.GetStatus() return status end
+function adapter.Release()
+    release()
+    disconnectBall()
+end
+function adapter.Read(now)
+    local character = LocalPlayer.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    if not humanoid or humanoid.Health <= 0 or not root or not root:IsA("BasePart") then
+        disconnectBall()
+        status = "Ожидание живого персонажа"
+        return nil
+    end
+    local folder = Workspace:FindFirstChild("Balls")
+    if not folder then disconnectBall() status = "Не найден Workspace.Balls" return nil end
+    local balls = folder:GetChildren()
+    if #balls > 128 then disconnectBall() status = "Неожиданная структура Balls" return nil end
+    local selected, count = nil, 0
+    for _, ball in ipairs(balls) do
+        if ball:IsA("BasePart") and ball:GetAttribute("realBall") == true
+            and ball:GetAttribute("target") == LocalPlayer.Name then
+            selected, count = ball, count + 1
+        end
+    end
+    if count ~= 1 then
+        disconnectBall()
+        status = count > 1 and "Несколько мячей на игрока: ожидание" or "Ожидание мяча с целью на игрока"
+        return nil
+    end
+    if selected ~= tracked then
+        disconnectBall()
+        tracked = selected
+        attack = attack + 1
+        targetConnection = selected:GetAttributeChangedSignal("target"):Connect(function()
+            attack = attack + 1
+        end)
+    end
+    local position = selected.Position
+    local velocity = selected.AssemblyLinearVelocity
+    local zoomies = selected:FindFirstChild("zoomies")
+    if zoomies and zoomies:IsA("LinearVelocity") then
+        velocity = zoomies.VectorVelocity
+    elseif velocity.Magnitude < 0.01 and previousPosition and previousTime then
+        local dt = now - previousTime
+        if dt > 0 and dt <= 0.1 then velocity = (position - previousPosition) / dt end
+    end
+    previousPosition, previousTime = position, now
+    local offset = position - root.Position
+    local relativeVelocity = velocity - root.AssemblyLinearVelocity
+    local typing = Input:GetFocusedTextBox() ~= nil
+    status = typing and "Пауза: ввод текста" or "Отслеживается мяч на игрока; ввод F"
+    return {
+        X = offset.X, Y = offset.Y, Z = offset.Z,
+        VX = relativeVelocity.X, VY = relativeVelocity.Y, VZ = relativeVelocity.Z,
+        Timestamp = now, Ball = selected, Attack = attack, Character = character,
+        Alive = true, TargetIsLocal = true, Ready = not typing,
+    }
+end
+function adapter.Parry(sample)
+    if Input:GetFocusedTextBox() or sample.Ball ~= tracked
+        or tracked:GetAttribute("target") ~= LocalPlayer.Name then return false end
+    release()
+    keyDown = true
+    local ok = pcall(function() VirtualInput:SendKeyEvent(true, Enum.KeyCode.F, false, game) end)
+    if not ok then release() status = "Экзекутор не поддерживает ввод F" return false end
+    releaseTask = task.delay(0.03, function()
+        releaseTask = nil
+        release()
+    end)
+    return true
+end
+Root.BladeBall.Functions:BindAdapter(adapter)
 
 ]===]
 
@@ -5121,7 +5241,11 @@ if IsRivals then
 	LoadModule("Rivals", "MaDjugaHook-Rivals.lua")
 end
 
-LoadModule("BladeBall", "MaDjugaHook-BladeBall.lua")
+local IsBladeBall = game.GameId == 4777817887 or game.PlaceId == 13772394625
+if IsBladeBall then
+    LoadModule("BladeBall", "MaDjugaHook-BladeBall.lua")
+    LoadModule("BladeBallAdapter", "MaDjugaHook-BladeBall-Adapter.lua")
+end
 LoadModule("Misc", "MaDjugaHook-Misc.lua")
 LoadModule("Configs", "MaDjugaHook-Configs.lua")
 
@@ -5489,6 +5613,7 @@ if IsRivals and Rivals then
 	})
 end
 
+if IsBladeBall and BladeBall then
 local function NotifyBladeBall(Text)
     pcall(function() game:GetService("StarterGui"):SetCore("SendNotification", {
         Title = "Blade Ball", Text = tostring(Text), Duration = 7
@@ -5496,7 +5621,7 @@ local function NotifyBladeBall(Text)
 end
 local BladeBallTab = MainFrame:CreateTab({ Name = "Blade Ball" })
 local BladeBallSection = BladeBallTab:CreateSection({ Name = "Автопарирование мечом" })
-BladeBallSection:AddLabel({ Name = "Без адаптера игры Auto Parry заблокирован" })
+BladeBallSection:AddLabel({ Name = "Парирование через F; включите Auto Parry" })
 local BladeBallToggle
 local UpdatingBladeBallToggle = false
 BladeBallToggle = BladeBallSection:AddToggle({
@@ -5516,7 +5641,8 @@ BladeBallToggle = BladeBallSection:AddToggle({
     end
 })
 BladeBallToggle.Default = false
-BladeBall.OnDisabled = function()
+BladeBall.OnDisabled = function(Reason)
+    if Reason and Reason ~= "Выключено" then NotifyBladeBall(Reason) end
     if BladeBallToggle and BladeBallToggle.Set then
         UpdatingBladeBallToggle = true
         BladeBallToggle:Set(false)
@@ -5530,6 +5656,8 @@ BladeBallSection:AddSlider({ Name = "Упреждение, мс", Value = 150, M
     Callback = function(Value) BladeBall.Settings.LeadTime = Value / 1000 end }).Default = 150
 BladeBallSection:AddSlider({ Name = "Радиус, studs", Value = 8, Min = 1, Max = 30, Decimals = 1,
     Callback = function(Value) BladeBall.Settings.Radius = Value end }).Default = 8
+
+end -- Blade Ball only
 
 local FunctionsTab = MainFrame:CreateTab({
 	Name = "Система"
@@ -7126,7 +7254,7 @@ end
 FunctionsSection:AddButton({
 	Name = "Сбросить настройки",
 	Callback = function()
-		BladeBall.Functions:ResetSettings()
+		if BladeBall then BladeBall.Functions:ResetSettings() end
 		Misc.Functions:ResetSettings()
 		Aimbot.Functions:ResetSettings()
 		WallHack.Functions:ResetSettings()
@@ -7141,7 +7269,7 @@ FunctionsSection:AddButton({
 FunctionsSection:AddButton({
 	Name = "Перезапустить",
 	Callback = function()
-		BladeBall.Functions:SetEnabled(false)
+		if BladeBall then BladeBall.Functions:SetEnabled(false) end
 		Aimbot.Functions:Restart()
 		WallHack.Functions:Restart()
 		if Rivals and Rivals.Functions then

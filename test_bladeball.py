@@ -1,6 +1,7 @@
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 from lupa import LuaRuntime
 
 repo = Path(__file__).resolve().parent
@@ -69,12 +70,19 @@ for name, text in [('outer script', main), ('Blade Ball module', source)]:
     ok, err = compile_lua(text)
     assert ok, (name, err)
     print('PASS: Lua syntax:', name)
-ui_path = Path(__file__).resolve().parent / 'main-ui-check.luau'
+temporary = tempfile.TemporaryDirectory()
+ui_path = Path(temporary.name) / 'main-ui-check.luau'
 ui_path.write_text(re.search(r'local MainSource = \[===\[(.*?)\]===\]', main, re.S).group(1), encoding='utf-8')
-for path in [repo / 'MaDjugaHook.lua', repo / 'MaDjugaHook-BladeBall.lua', ui_path]:
+for path in [repo / 'MaDjugaHook.lua', repo / 'MaDjugaHook-BladeBall.lua', repo / 'MaDjugaHook-BladeBall-Adapter.lua', ui_path]:
     result = subprocess.run(['luau-compile.exe', str(path)], capture_output=True, text=True)
     assert result.returncode == 0, (path, result.stderr)
     print('PASS: Luau compile:', path.name)
 assert main.count('Name = "Blade Ball"') == 1
 assert main.count('LoadModule("BladeBall"') == 1
 print('PASS: embedded module matches standalone module; tab and module registered once')
+
+adapter_source = (repo / 'MaDjugaHook-BladeBall-Adapter.lua').read_text(encoding='utf-8')
+adapter_embedded = re.search(r'MaDjugaHookModules.BladeBallAdapter = \[===\[\n(.*?)\n\]===\]', main, re.S).group(1)
+assert adapter_embedded == adapter_source
+print('PASS: embedded adapter matches standalone module')
+temporary.cleanup()

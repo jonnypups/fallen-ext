@@ -20,6 +20,7 @@ local function stop(message)
     local wasEnabled = Controller.Settings.Enabled
     Controller.Settings.Enabled = false
     if connection then connection:Disconnect() connection = nil end
+    if adapter and type(adapter.Release) == "function" then pcall(adapter.Release) end
     status = message or "Выключено"
     if wasEnabled and type(Controller.OnDisabled) == "function" then pcall(Controller.OnDisabled, status) end
 end
@@ -67,7 +68,12 @@ local function step()
         nextAllowed = now + Controller.Settings.Cooldown
         local sent, accepted = pcall(current.Parry, sample)
         if epoch == generation and (not sent or accepted ~= true) then
-            stop("Парирование не подтверждено: функция отключена")
+            local reason
+            if type(current.GetStatus) == "function" then
+                local readOk, value = pcall(current.GetStatus)
+                if readOk and type(value) == "string" then reason = value end
+            end
+            stop(reason or "Парирование не подтверждено: функция отключена")
         end
     end
     busy = false
@@ -86,7 +92,8 @@ function Functions:BindAdapter(value)
     end
     local ok, supported = pcall(value.SupportsGame)
     if not ok or supported ~= true then status = "Адаптер не поддерживает эту игру" return false end
-    adapter = { Read = value.Read, Parry = value.Parry, SupportsGame = value.SupportsGame }
+    adapter = { Read = value.Read, Parry = value.Parry, SupportsGame = value.SupportsGame,
+        Release = value.Release, GetStatus = value.GetStatus }
     status = "Выключено: адаптер подключён"
     return true
 end
@@ -105,7 +112,13 @@ function Functions:SetEnabled(enabled)
     return true
 end
 
-function Functions:GetStatus() return status end
+function Functions:GetStatus()
+    if Controller.Settings.Enabled and adapter and type(adapter.GetStatus) == "function" then
+        local ok, value = pcall(adapter.GetStatus)
+        if ok and type(value) == "string" then return "Включено: " .. value end
+    end
+    return status
+end
 function Functions:ResetSettings()
     stop()
     Controller.Settings.LeadTime = 0.15
