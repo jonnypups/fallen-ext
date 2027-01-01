@@ -273,6 +273,8 @@ local TracersColors = { Color = true }
 local BoxColors = { Color = true }
 local HeadDotColors = { Color = true }
 local HealthBarColors = { OutlineColor = true }
+local AimTargetColors = { Color = true }
+local SnaplinesColors = { Color = true }
 local CrosshairColors = { Color = true, CenterDotColor = true }
 
 local function ColorToTable(Color)
@@ -363,7 +365,9 @@ local function BuildSnapshot()
 				TracersSettings = CopyTable(Visuals.TracersSettings, TracersColors),
 				BoxSettings = CopyTable(Visuals.BoxSettings, BoxColors),
 				HeadDotSettings = CopyTable(Visuals.HeadDotSettings, HeadDotColors),
-				HealthBarSettings = CopyTable(Visuals.HealthBarSettings, HealthBarColors)
+				HealthBarSettings = CopyTable(Visuals.HealthBarSettings, HealthBarColors),
+				AimTargetSettings = CopyTable(Visuals.AimTargetSettings, AimTargetColors),
+				SnaplinesSettings = CopyTable(Visuals.SnaplinesSettings, SnaplinesColors)
 			},
 			Crosshair = {
 				Settings = CopyTable(Crosshair.Settings, CrosshairColors)
@@ -406,6 +410,8 @@ local function ApplySnapshot(Data)
 			ApplyTable(Visuals.BoxSettings, SavedVisuals.BoxSettings, BoxColors)
 			ApplyTable(Visuals.HeadDotSettings, SavedVisuals.HeadDotSettings, HeadDotColors)
 			ApplyTable(Visuals.HealthBarSettings, SavedVisuals.HealthBarSettings, HealthBarColors)
+			ApplyTable(Visuals.AimTargetSettings, SavedVisuals.AimTargetSettings, AimTargetColors)
+			ApplyTable(Visuals.SnaplinesSettings, SavedVisuals.SnaplinesSettings, SnaplinesColors)
 		end
 
 		if type(Saved.Crosshair) == "table" and type(WallHack.Crosshair) == "table" then
