@@ -94,7 +94,7 @@ MaDjugaHookModules.Aimbot = [===[
 --// Cache
 
 local getgenv, next, setmetatable, ipairs, pcall = getgenv, next, setmetatable, ipairs, pcall
-local Vector2new, CFramenew, Color3fromRGB, Drawingnew = Vector2.new, CFrame.new, Color3.fromRGB, Drawing.new
+local Vector2new, CFramenew, Color3fromRGB = Vector2.new, CFrame.new, Color3.fromRGB
 local mousemoverel = mousemoverel or (Input and Input.MouseMove)
 
 --// Launching checks
@@ -163,7 +163,9 @@ end
 getgenv().MaDjugaHook.Aimbot = {
 	Settings = CreateDefaultSettings(),
 	FOVSettings = CreateDefaultFOVSettings(),
-	FOVCircle = Drawingnew("Circle")
+	-- Кружок FOV теперь рисуется через ScreenGui (см. UpdateFOVCircle),
+	-- поэтому здесь только флаг для тестов/диагностики.
+	FOVCircle = { Removed = false }
 }
 
 local Environment = getgenv().MaDjugaHook.Aimbot
@@ -530,23 +532,124 @@ local function ApplyAim(Camera, Part, DeltaTime)
 	end
 end
 
---// FOV Circle
+--// FOV Circle (ScreenGui: работает даже если Drawing API экзекутора не рендерится)
+
+local FOVWidgets = nil
+
+local function GetGuiParent()
+	local Ok, Parent = pcall(function()
+		if type(gethui) == "function" then
+			return gethui()
+		end
+	end)
+	if Ok and Parent then
+		return Parent
+	end
+
+	local Ok2, PlayerGui = pcall(function()
+		return LocalPlayer:FindFirstChild("PlayerGui")
+	end)
+	if Ok2 and PlayerGui then
+		return PlayerGui
+	end
+
+	return nil
+end
+
+local function EnsureFOVWidgets()
+	if FOVWidgets and FOVWidgets.Gui then
+		pcall(function()
+			if not FOVWidgets.Gui.Parent then
+				local Parent = GetGuiParent()
+				if Parent then
+					FOVWidgets.Gui.Parent = Parent
+				end
+			end
+		end)
+		return FOVWidgets
+	end
+
+	local Ok, Widgets = pcall(function()
+		local Gui = Instance.new("ScreenGui")
+		Gui.Name = "MaDjugaHook_AimbotFOV"
+		Gui.ResetOnSpawn = false
+		Gui.IgnoreGuiInset = true
+		Gui.DisplayOrder = 998000
+		Gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+		local Parent = GetGuiParent()
+		if Parent then
+			Gui.Parent = Parent
+		end
+
+		local Frame = Instance.new("Frame")
+		Frame.Name = "FOVCircle"
+		Frame.BorderSizePixel = 0
+		Frame.AnchorPoint = Vector2new(0.5, 0.5)
+		Frame.Position = UDim2.fromOffset(0, 0)
+		Frame.Size = UDim2.fromOffset(0, 0)
+		Frame.BackgroundColor3 = Color3fromRGB(255, 255, 255)
+		Frame.BackgroundTransparency = 1
+		Frame.Visible = false
+		Frame.ZIndex = 1
+		Frame.Parent = Gui
+
+		local Corner = Instance.new("UICorner")
+		Corner.CornerRadius = UDim.new(1, 0)
+		Corner.Parent = Frame
+
+		local Stroke = Instance.new("UIStroke")
+		Stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		Stroke.Color = Color3fromRGB(255, 255, 255)
+		Stroke.Thickness = 1
+		Stroke.Transparency = 0.5
+		Stroke.Enabled = false
+		Stroke.Parent = Frame
+
+		return { Gui = Gui, Frame = Frame, Stroke = Stroke }
+	end)
+
+	if Ok and Widgets then
+		FOVWidgets = Widgets
+		Environment.FOVCircle.Gui = Widgets.Gui
+		Environment.FOVCircle.Frame = Widgets.Frame
+		Environment.FOVCircle.Stroke = Widgets.Stroke
+	end
+	return FOVWidgets
+end
 
 local function UpdateFOVCircle(MousePosition)
 	local FOV = Environment.FOVSettings
-	local Circle = Environment.FOVCircle
+	local Widgets = EnsureFOVWidgets()
+	if not Widgets or not Widgets.Frame then
+		return
+	end
 
-	if Environment.Settings.Enabled and FOV.Enabled then
-		Circle.Radius = FOV.Amount
-		Circle.Thickness = FOV.Thickness
-		Circle.Filled = FOV.Filled
-		Circle.NumSides = FOV.Sides
-		Circle.Color = Environment.Locked and FOV.LockedColor or FOV.Color
-		Circle.Transparency = FOV.Transparency
-		Circle.Visible = FOV.Visible
-		Circle.Position = Vector2new(MousePosition.X, MousePosition.Y)
+	local Frame, Stroke = Widgets.Frame, Widgets.Stroke
+
+	if Environment.Settings.Enabled and FOV.Enabled and FOV.Visible then
+		local Radius = math.max(FOV.Amount or 150, 1)
+		local Color = Environment.Locked and FOV.LockedColor or FOV.Color
+		local Transparency = type(FOV.Transparency) == "number" and math.clamp(FOV.Transparency, 0, 1) or 0.5
+		local Alpha = 1 - Transparency -- 1 = видно, 0 = прозрачно
+
+		Frame.Position = UDim2.fromOffset(MousePosition.X, MousePosition.Y)
+		Frame.Size = UDim2.fromOffset(Radius * 2, Radius * 2)
+		Frame.BackgroundColor3 = Color
+
+		if FOV.Filled then
+			Frame.BackgroundTransparency = Alpha
+			Stroke.Enabled = false
+		else
+			Frame.BackgroundTransparency = 1
+			Stroke.Enabled = true
+			Stroke.Color = Color
+			Stroke.Thickness = math.max(FOV.Thickness or 1, 1)
+			Stroke.Transparency = Alpha
+		end
+
+		Frame.Visible = true
 	else
-		Circle.Visible = false
+		Frame.Visible = false
 	end
 end
 
@@ -729,8 +832,14 @@ function Environment.Functions:Exit()
 	UninstallSilentHook()
 
 	pcall(function()
-		Environment.FOVCircle:Remove()
+		if FOVWidgets and FOVWidgets.Gui then
+			FOVWidgets.Gui:Destroy()
+		end
 	end)
+	FOVWidgets = nil
+	Environment.FOVCircle.Frame = nil
+	Environment.FOVCircle.Gui = nil
+	Environment.FOVCircle.Removed = true
 
 	if getgenv().MaDjugaHook then
 		getgenv().MaDjugaHook.Aimbot = nil
@@ -3059,13 +3168,13 @@ ESPSettings:AddSlider({
 
 ESPSettings:AddDropdown({
 	Name = "Text Font",
-	Value = Fonts[WallHack.Visuals.ESPSettings.TextFont + 1],
+	Value = WallHack.Visuals.ESPSettings.TextFont,
 	Callback = function(New, Old)
-		WallHack.Visuals.ESPSettings.TextFont = Drawing.Fonts[New]
+		WallHack.Visuals.ESPSettings.TextFont = New
 	end,
 	List = Fonts,
 	Nothing = "UI"
-}).Default = Fonts[WallHack.Visuals.ESPSettings.TextFont + 1]
+}).Default = WallHack.Visuals.ESPSettings.TextFont
 
 BoxesSettings:AddToggle({
 	Name = "Enabled",
