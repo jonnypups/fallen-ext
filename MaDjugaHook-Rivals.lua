@@ -746,6 +746,7 @@ local function StopWallbangDesync()
 	WallbangRuntime.Active = false
 	WallbangRuntime.TargetPlayer = nil
 	WallbangRuntime.ShotCFrame = nil
+	WallbangRuntime.ReadyAt = nil
 
 	if WallbangRuntime.Connection then
 		pcall(function()
@@ -783,6 +784,7 @@ local function StartWallbangDesync(TargetPlayer)
 
 	WallbangRuntime.Active = true
 	WallbangRuntime.TargetPlayer = TargetPlayer
+	WallbangRuntime.ReadyAt = os.clock() + 0.10
 
 	local OkConnection, Connection = pcall(function()
 		return RunService.Heartbeat:Connect(function()
@@ -823,6 +825,7 @@ local function StartWallbangDesync(TargetPlayer)
 		WallbangRuntime.Active = false
 		WallbangRuntime.TargetPlayer = nil
 	WallbangRuntime.ShotCFrame = nil
+	WallbangRuntime.ReadyAt = nil
 		return false, false
 	end
 
@@ -940,7 +943,8 @@ local function WallbangStartShooting(self, ...)
 				local Ok, Started = KeepWallbangAlive(TargetPlayer)
 				if Ok then
 					Prepared = true
-					if Started then task.wait(0.10) end
+					local Wait = WallbangRuntime.ReadyAt and math.max(0, WallbangRuntime.ReadyAt - os.clock()) or (Started and 0.10 or 0)
+					if Wait > 0 then task.wait(Wait) end
 				else
 					TargetPlayer, Part = nil, nil
 				end
@@ -1098,6 +1102,7 @@ end
 local AutoConnection
 local LastAutoShot = 0
 local function AutoStep()
+	if WallbangRuntime.Active and WallbangRuntime.ReadyAt and os.clock() < WallbangRuntime.ReadyAt then return end
 	local Settings = Environment.Settings
 	if not Settings.AutoFire or not Settings.WallPenetration or not Environment.Hooked then return end
 	local UI = getgenv().MaDjugaHook and getgenv().MaDjugaHook.UI
@@ -1125,7 +1130,8 @@ local function AutoStep()
 	if not Player or not Part or not ProtectionClear(Player) then return end
 	if not IsBlocked(Root.Position, Player.Character, Part) then return end
 	local Now = os.clock()
-	if Now - LastAutoShot < 0.12 then return end
+	local Interval = type(Item._shoot_cooldown) == "number" and (1 / 120) or math.max(1 / 120, Info.ShootCooldown)
+	if Now - LastAutoShot < Interval then return end
 	LastAutoShot = Now
 	mouse1click()
 end

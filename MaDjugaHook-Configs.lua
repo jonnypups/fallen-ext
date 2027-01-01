@@ -602,6 +602,8 @@ function Environment.Functions:AutoTick()
 end
 
 function Environment.Functions:Stop()
+	for _, Connection in ipairs(Environment.ExitConnections or {}) do Connection:Disconnect() end
+	Environment.ExitConnections = {}
 	Environment.Running = false
 
 	if Environment.TickConnection then
@@ -677,3 +679,19 @@ if RunService and RunService.Heartbeat then
 		end)
 	end)
 end
+
+-- Save before a normal teleport/removal; changes are also saved while still playing.
+Environment.ExitConnections = {}
+pcall(function()
+	local Players = game:GetService("Players")
+	local Player = Players.LocalPlayer
+	local function Flush()
+		if Environment.Running then pcall(Environment.Functions.SaveAutoNow, Environment.Functions) end
+	end
+	if Player then
+		Environment.ExitConnections[#Environment.ExitConnections + 1] = Player.OnTeleport:Connect(Flush)
+	end
+	Environment.ExitConnections[#Environment.ExitConnections + 1] = Players.PlayerRemoving:Connect(function(Leaving)
+		if Leaving == Player then Flush() end
+	end)
+end)

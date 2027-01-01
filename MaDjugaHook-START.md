@@ -1,5 +1,16 @@
 # MaDjugaHook startup
 
+AutoFire no longer adds a fixed 0.12-second click interval on top of the
+equipped weapon's cooldown. Guns with a cached timer use that readiness check
+and a bounded input throttle; without a cached timer, ShootCooldown remains
+the fallback interval. Teleport preparation has a shared readiness deadline,
+so faster input does not skip warmup or enqueue repeated preparation clicks.
+
+Misc toggle, speed and bind changes trigger autosave while playing. Unload
+saves the complete snapshot before removing Misc. Normal teleport/removal
+events also attempt a final flush. Filesystem support is still required;
+an abrupt process termination cannot be guaranteed to execute an exit callback.
+
 Latest changes: Misc is titled «Разное». Teleport-based wall shots are restored
 by default. Old saved no-teleport settings migrate once to the restored profile.
 The 0.10-second preparation now precedes the original shot-generation call,

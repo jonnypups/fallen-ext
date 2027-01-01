@@ -1727,6 +1727,7 @@ local function StopWallbangDesync()
 	WallbangRuntime.Active = false
 	WallbangRuntime.TargetPlayer = nil
 	WallbangRuntime.ShotCFrame = nil
+	WallbangRuntime.ReadyAt = nil
 
 	if WallbangRuntime.Connection then
 		pcall(function()
@@ -1764,6 +1765,7 @@ local function StartWallbangDesync(TargetPlayer)
 
 	WallbangRuntime.Active = true
 	WallbangRuntime.TargetPlayer = TargetPlayer
+	WallbangRuntime.ReadyAt = os.clock() + 0.10
 
 	local OkConnection, Connection = pcall(function()
 		return RunService.Heartbeat:Connect(function()
@@ -1804,6 +1806,7 @@ local function StartWallbangDesync(TargetPlayer)
 		WallbangRuntime.Active = false
 		WallbangRuntime.TargetPlayer = nil
 	WallbangRuntime.ShotCFrame = nil
+	WallbangRuntime.ReadyAt = nil
 		return false, false
 	end
 
@@ -1921,7 +1924,8 @@ local function WallbangStartShooting(self, ...)
 				local Ok, Started = KeepWallbangAlive(TargetPlayer)
 				if Ok then
 					Prepared = true
-					if Started then task.wait(0.10) end
+					local Wait = WallbangRuntime.ReadyAt and math.max(0, WallbangRuntime.ReadyAt - os.clock()) or (Started and 0.10 or 0)
+					if Wait > 0 then task.wait(Wait) end
 				else
 					TargetPlayer, Part = nil, nil
 				end
@@ -2079,6 +2083,7 @@ end
 local AutoConnection
 local LastAutoShot = 0
 local function AutoStep()
+	if WallbangRuntime.Active and WallbangRuntime.ReadyAt and os.clock() < WallbangRuntime.ReadyAt then return end
 	local Settings = Environment.Settings
 	if not Settings.AutoFire or not Settings.WallPenetration or not Environment.Hooked then return end
 	local UI = getgenv().MaDjugaHook and getgenv().MaDjugaHook.UI
@@ -2106,7 +2111,8 @@ local function AutoStep()
 	if not Player or not Part or not ProtectionClear(Player) then return end
 	if not IsBlocked(Root.Position, Player.Character, Part) then return end
 	local Now = os.clock()
-	if Now - LastAutoShot < 0.12 then return end
+	local Interval = type(Item._shoot_cooldown) == "number" and (1 / 120) or math.max(1 / 120, Info.ShootCooldown)
+	if Now - LastAutoShot < Interval then return end
 	LastAutoShot = Now
 	mouse1click()
 end
@@ -2784,6 +2790,8 @@ function Environment.Functions:AutoTick()
 end
 
 function Environment.Functions:Stop()
+	for _, Connection in ipairs(Environment.ExitConnections or {}) do Connection:Disconnect() end
+	Environment.ExitConnections = {}
 	Environment.Running = false
 
 	if Environment.TickConnection then
@@ -2859,6 +2867,22 @@ if RunService and RunService.Heartbeat then
 		end)
 	end)
 end
+
+-- Save before a normal teleport/removal; changes are also saved while still playing.
+Environment.ExitConnections = {}
+pcall(function()
+	local Players = game:GetService("Players")
+	local Player = Players.LocalPlayer
+	local function Flush()
+		if Environment.Running then pcall(Environment.Functions.SaveAutoNow, Environment.Functions) end
+	end
+	if Player then
+		Environment.ExitConnections[#Environment.ExitConnections + 1] = Player.OnTeleport:Connect(Flush)
+	end
+	Environment.ExitConnections[#Environment.ExitConnections + 1] = Players.PlayerRemoving:Connect(function(Leaving)
+		if Leaving == Player then Flush() end
+	end)
+end)
 ]===]
 
 MaDjugaHookModules.Misc = [===[
@@ -2987,18 +3011,28 @@ local function Step()
 	end
 	Velocity.VectorVelocity = Direction * Number(Settings.FlySpeed, 40, 1, 150)
 end
+function State.Functions:SaveSettings()
+	local Configs = Root.Configs
+	if Configs and Configs.Functions and Configs.Functions.AutoTick then
+		local Ok, Error = pcall(Configs.Functions.AutoTick, Configs.Functions)
+		if not Ok then warn("[Misc save] " .. tostring(Error)) end
+	end
+end
 function State.Functions:SyncState()
 	if not State.Settings.NoclipEnabled then StopNoclip() end
 	if not State.Settings.SpeedEnabled then StopSpeed() end
 	if not State.Settings.FlyEnabled then StopFly() end
+	State.Functions:SaveSettings()
 end
 function State.Functions:ResetSettings()
 	StopSpeed()
 	StopFly()
 	StopNoclip()
 	State.Settings = Defaults()
+	State.Functions:SaveSettings()
 end
 function State.Functions:Exit()
+	State.Functions:SaveSettings()
 	for _, Connection in pairs(Connections) do Connection:Disconnect() end
 	StopSpeed()
 	StopFly()
@@ -3335,7 +3369,6 @@ local IsShuttingDown = false
 
 local MenuInputConnection, MenuLocaleConnection
 local function ShutdownHook()
-	if Misc then Misc.Functions:Exit() end
 	if MenuInputConnection then MenuInputConnection:Disconnect() end
 	if MenuLocaleConnection then MenuLocaleConnection:Disconnect() end
 	if IsShuttingDown then
@@ -3354,6 +3387,7 @@ local function ShutdownHook()
 		end
 	end)
 	pcall(function()
+		if Misc then Misc.Functions:Exit() end
 		if Configs and Configs.Functions and Configs.Functions.Stop then
 			Configs.Functions:Stop()
 		end
@@ -3508,9 +3542,9 @@ local function OpenBindPopup(Key, Dot)
 	Button(Key .. " · " .. (Misc.Settings[Key .. "Key"] ~= "" and Misc.Settings[Key .. "Key"] or "без бинда") .. "  ×", 8, CloseBindPopup)
 	Button("Назначить клавишу", 52, function()
 		CloseBindPopup()
-		Root.Bind.Capture(function(Name) Misc.Settings[Key .. "Key"] = Name end)
+		Root.Bind.Capture(function(Name) Misc.Settings[Key .. "Key"] = Name Misc.Functions:SaveSettings() end)
 	end)
-	Button("Удалить бинд", 94, function() Misc.Settings[Key .. "Key"] = "" CloseBindPopup() end)
+	Button("Удалить бинд", 94, function() Misc.Settings[Key .. "Key"] = "" Misc.Functions:SaveSettings() CloseBindPopup() end)
 end
 for _, Spec in ipairs({ {"Speed", "Скорость бега"}, {"Fly", "Скорость полёта"}, {"Noclip"} }) do
 	local Key = Spec[1]
@@ -3532,7 +3566,7 @@ for _, Spec in ipairs({ {"Speed", "Скорость бега"}, {"Fly", "Ско�
 	if Spec[2] then
 		MovementSection:AddSlider({ Name = Spec[2], Value = Misc.Settings[Key == "Speed" and "Speed" or "FlySpeed"],
 			Min = 1, Max = 150, Decimals = 1,
-			Callback = function(Value) Misc.Settings[Key == "Speed" and "Speed" or "FlySpeed"] = Value end })
+			Callback = function(Value) Misc.Settings[Key == "Speed" and "Speed" or "FlySpeed"] = Value Misc.Functions:SaveSettings() end })
 	end
 end
 MovementBinds:AddLabel({ Name = "Бинды: нажми … рядом с функцией" })

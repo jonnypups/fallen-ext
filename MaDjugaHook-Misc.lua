@@ -123,18 +123,28 @@ local function Step()
 	end
 	Velocity.VectorVelocity = Direction * Number(Settings.FlySpeed, 40, 1, 150)
 end
+function State.Functions:SaveSettings()
+	local Configs = Root.Configs
+	if Configs and Configs.Functions and Configs.Functions.AutoTick then
+		local Ok, Error = pcall(Configs.Functions.AutoTick, Configs.Functions)
+		if not Ok then warn("[Misc save] " .. tostring(Error)) end
+	end
+end
 function State.Functions:SyncState()
 	if not State.Settings.NoclipEnabled then StopNoclip() end
 	if not State.Settings.SpeedEnabled then StopSpeed() end
 	if not State.Settings.FlyEnabled then StopFly() end
+	State.Functions:SaveSettings()
 end
 function State.Functions:ResetSettings()
 	StopSpeed()
 	StopFly()
 	StopNoclip()
 	State.Settings = Defaults()
+	State.Functions:SaveSettings()
 end
 function State.Functions:Exit()
+	State.Functions:SaveSettings()
 	for _, Connection in pairs(Connections) do Connection:Disconnect() end
 	StopSpeed()
 	StopFly()
