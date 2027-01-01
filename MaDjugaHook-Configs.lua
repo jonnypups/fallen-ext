@@ -389,6 +389,9 @@ local function BuildSnapshot()
 	if type(Root.Misc) == "table" then
 		Data.Misc = { Settings = CopyTable(Root.Misc.Settings) }
 	end
+    if Root.BloxFruits then
+        Data.BloxFruits = { Settings = Root.BloxFruits.Functions:GetSavedSettings() }
+    end
 	return Data
 end
 
@@ -398,7 +401,7 @@ local function ApplySnapshot(Data)
 		return false
 	end
 
-	if type(Data.Aimbot) == "table" and type(Root.Aimbot) == "table" then
+	if not Root.BloxFruits and type(Data.Aimbot) == "table" and type(Root.Aimbot) == "table" then
 		ApplyTable(Root.Aimbot.Settings, Data.Aimbot.Settings)
 		ApplyTable(Root.Aimbot.FOVSettings, Data.Aimbot.FOVSettings, AimbotFOVColors)
 	end
@@ -446,6 +449,9 @@ local function ApplySnapshot(Data)
 		Root.Misc.Functions:SyncState()
 	end
 
+    if Root.BloxFruits and type(Data.BloxFruits) == "table" then
+        Root.BloxFruits.Functions:ApplySettings(Data.BloxFruits.Settings)
+    end
 	if type(Root.SyncUI) == "function" then
 		pcall(Root.SyncUI)
 	end

@@ -169,6 +169,13 @@ local function InstallSilentHook()
 		local Point = Environment.SilentPoint
 		local Original = SilentHookOriginal
 
+        local root = getgenv().MaDjugaHook
+        local blox = root and root.BloxFruits
+        if Original and blox and blox.Settings.AuraEnabled and Method == "FireServer" then
+            local ok, args = pcall(blox.Functions.ExpandHit, blox.Functions, Self, Method, table.pack(...))
+            if ok and args then return Original(Self, table.unpack(args, 1, args.n)) end
+        end
+
 		if Point and Original and (Method == "FireServer" or Method == "InvokeServer" or Method == "Fire") then
 			local IsCaller = false
 			if type(checkcaller) == "function" then
@@ -831,6 +838,8 @@ end
 --// Functions
 
 Environment.Functions = {}
+
+function Environment.Functions:HasRemoteHook() return SilentHookInstalled end
 
 function Environment.Functions:IsTriggerActive()
 	return Environment.Settings.Enabled and Running
