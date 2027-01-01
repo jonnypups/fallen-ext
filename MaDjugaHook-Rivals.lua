@@ -86,7 +86,8 @@ local function CreateDefaultSettings()
 		WallPenetrationSticky = true, -- держать выбранную цель, пока она валидна
 		WallPenetrationDesync = true, -- позиционный трюк для засчитывания выстрела
 		SpreadMultiplier = 1, -- множитель разброса оружия: 0 = без разброса, 1 = как в игре
-		RecoilMultiplier = 1 -- множитель отдачи оружия: 0 = без отдачи, 1 = как в игре
+		RecoilMultiplier = 1, -- множитель отдачи оружия: 0 = без отдачи, 1 = как в игре
+		FireRateMultiplier = 1 -- скорострельность: 1 = как в игре, 5 = в 5 раз быстрее
 	}
 end
 
@@ -138,14 +139,18 @@ local function SafeRequire(Module)
 	return nil
 end
 
---// Weapon modifiers (разброс и отдача)
+--// Weapon modifiers (разброс, отдача и скорострельность)
 --
 -- Клиент Rivals хранит параметры каждого оружия в общей таблице
 -- ReplicatedStorage.Modules.ItemLibrary.Items[Name] (Info предмета).
--- Gun / ClientItem читают оттуда ShootSpread, QuickShotSpread, ShootRecoil и т.д.
--- Мы запоминаем исходные значения и умножаем их на множители из настроек:
---   SpreadMultiplier = 0 -> разброс нулевой, 1 -> как в игре;
---   RecoilMultiplier = 0 -> отдача нулевая, 1 -> как в игре.
+-- Gun / ClientItem читают оттуда ShootSpread, QuickShotSpread, ShootRecoil,
+-- ShootCooldown и т.д. Мы запоминаем исходные значения и применяем настройки:
+--   SpreadMultiplier   = 0 -> разброс нулевой, 1 -> как в игре;
+--   RecoilMultiplier   = 0 -> отдача нулевая, 1 -> как в игре;
+--   FireRateMultiplier = 1 -> обычная скорострельность, 5 -> x5.
+-- Дополнительно масштабируем ShootAccuracy: именно от него зависит разброс
+-- прицела Rivals (MouseCrosshair), поэтому прицел показывает реальный
+-- (уменьшенный/увеличенный) разброс, который выставлен ползунком.
 -- При Exit / ResetSettings / возврате ползунков к 1 исходные значения возвращаются.
 
 local SPREAD_FIELDS = {
@@ -160,6 +165,21 @@ local RECOIL_FIELDS = {
 	"ShootCameraDisplacementRecoil",
 	"ShootCameraDisplacementRecoilWhileAiming"
 }
+
+local FIRE_RATE_FIELDS = {
+	"ShootCooldown",
+	"QuickShotCooldown",
+	"BurstCooldown"
+}
+
+-- Точность в Info: используется клиентским прицелом Rivals (MouseCrosshair)
+local ACCURACY_FIELD = "ShootAccuracy"
+
+-- Вложенное поле Info.InputSpammingEnabled.StartShooting (задержка серии)
+local SPAM_FIELD = "InputSpammingStartShooting"
+
+local MIN_COOLDOWN = 0.01
+local MIN_SPREAD_FACTOR = 0.001 -- при Spread = 0: ShootAccuracy = Base / 0.001 (прицел схлопывается)
 
 local WeaponState = {
 	Library = nil, -- то, что вернул require(ItemLibrary)
@@ -180,7 +200,14 @@ local function RestoreWeaponModifiers()
 		if Originals then
 			pcall(function()
 				for Field, Value in pairs(Originals) do
-					Info[Field] = Value
+					if Field == SPAM_FIELD then
+						local Spam = Info.InputSpammingEnabled
+						if type(Spam) == "table" then
+							Spam.StartShooting = Value
+						end
+					else
+						Info[Field] = Value
+					end
 				end
 			end)
 		end
@@ -235,17 +262,30 @@ local function ApplyWeaponModifiers()
 		Recoil = 1
 	end
 
+	local FireRate = tonumber(Settings.FireRateMultiplier) or 1
+	if FireRate < 1 then
+		FireRate = 1
+	elseif FireRate > 5 then
+		FireRate = 5
+	end
+
 	-- Всегда возвращаем исходные значения, затем применяем множители заново:
 	-- так значения не «перемножаются» при каждом вызове.
 	RestoreWeaponModifiers()
 
-	if Spread == 1 and Recoil == 1 then
+	if Spread == 1 and Recoil == 1 and FireRate == 1 then
 		return true
 	end
 
 	local Library = ResolveItemLibrary()
 	if not Library then
 		return false
+	end
+
+	-- Множитель ShootAccuracy: при разбросе 0 прицел полностью схлопывается
+	local SpreadFactor = Spread
+	if SpreadFactor < MIN_SPREAD_FACTOR then
+		SpreadFactor = MIN_SPREAD_FACTOR
 	end
 
 	local Ok = pcall(function()
@@ -263,6 +303,18 @@ local function ApplyWeaponModifiers()
 						if type(Info[Field]) == "number" then
 							Originals[Field] = Info[Field]
 						end
+					end
+					for _, Field in ipairs(FIRE_RATE_FIELDS) do
+						if type(Info[Field]) == "number" then
+							Originals[Field] = Info[Field]
+						end
+					end
+					if type(Info[ACCURACY_FIELD]) == "number" then
+						Originals[ACCURACY_FIELD] = Info[ACCURACY_FIELD]
+					end
+					local Spam = Info.InputSpammingEnabled
+					if type(Spam) == "table" and type(Spam.StartShooting) == "number" then
+						Originals[SPAM_FIELD] = Spam.StartShooting
 					end
 					WeaponState.Originals[Info] = Originals
 				end
@@ -283,6 +335,37 @@ local function ApplyWeaponModifiers()
 						Info[Field] = Base * Recoil
 						Any = true
 					end
+				end
+
+				for _, Field in ipairs(FIRE_RATE_FIELDS) do
+					local Base = Originals[Field]
+					if Base then
+						local Scaled = Base / FireRate
+						if Scaled < MIN_COOLDOWN then
+							Scaled = MIN_COOLDOWN
+						end
+						Info[Field] = Scaled
+						Any = true
+					end
+				end
+
+				-- Прицел Rivals (MouseCrosshair) делит разброс на ShootAccuracy:
+				-- чем меньше разброс, тем больше точность и тем меньше прицел.
+				local BaseAccuracy = Originals[ACCURACY_FIELD]
+				if BaseAccuracy and BaseAccuracy > 0 then
+					Info[ACCURACY_FIELD] = BaseAccuracy / SpreadFactor
+					Any = true
+				end
+
+				-- Автоматические очереди: ускоряем и задержку повторного ввода
+				local BaseSpam = Originals[SPAM_FIELD]
+				if BaseSpam and BaseSpam > 0 then
+					local Scaled = BaseSpam / FireRate
+					if Scaled < MIN_COOLDOWN then
+						Scaled = MIN_COOLDOWN
+					end
+					Info.InputSpammingEnabled.StartShooting = Scaled
+					Any = true
 				end
 
 				if Any then
@@ -949,7 +1032,7 @@ local function ConnectWatcher()
 			-- ползунков: пробуем применить модификаторы разброса/отдачи.
 			if not WeaponState.Resolved then
 				local Settings = Environment.Settings
-				if (Settings.SpreadMultiplier or 1) ~= 1 or (Settings.RecoilMultiplier or 1) ~= 1 then
+				if (Settings.SpreadMultiplier or 1) ~= 1 or (Settings.RecoilMultiplier or 1) ~= 1 or (Settings.FireRateMultiplier or 1) ~= 1 then
 					pcall(ApplyWeaponModifiers)
 				end
 			end
