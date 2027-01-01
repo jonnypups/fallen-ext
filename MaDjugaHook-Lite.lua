@@ -556,16 +556,19 @@ local function GetGuiParent()
 	return nil
 end
 
+local function ReparentGui(Gui, Parent)
+	Gui.Parent = Parent
+end
+
 local function EnsureFOVWidgets()
 	if FOVWidgets and FOVWidgets.Gui then
-		pcall(function()
-			if not FOVWidgets.Gui.Parent then
-				local Parent = GetGuiParent()
-				if Parent then
-					FOVWidgets.Gui.Parent = Parent
-				end
+		-- Быстрый путь: в 99.9% кадров GUI уже на месте, без pcall-замыкания
+		if not FOVWidgets.Gui.Parent then
+			local Parent = GetGuiParent()
+			if Parent then
+				pcall(ReparentGui, FOVWidgets.Gui, Parent)
 			end
-		end)
+		end
 		return FOVWidgets
 	end
 
@@ -617,60 +620,135 @@ local function EnsureFOVWidgets()
 	return FOVWidgets
 end
 
+-- Кэш последних записанных значений кружка FOV: свойства пишутся только при изменении
+local FOVCache = {
+	Visible = false,
+	PX = 0, PY = 0,
+	Radius = 0,
+	Color = nil,
+	BgAlpha = nil,
+	StrokeEnabled = false,
+	StrokeColor = nil,
+	StrokeThick = 0,
+	StrokeAlpha = nil
+}
+
 local function UpdateFOVCircle(MousePosition)
 	local FOV = Environment.FOVSettings
-	local Widgets = EnsureFOVWidgets()
+	local Active = Environment.Settings.Enabled and FOV.Enabled and FOV.Visible
+
+	-- Кружок выключен и уже скрыт: ничего не создаём и не трогаем GUI
+	if not Active and not FOVCache.Visible then
+		return
+	end
+
+	local Widgets = FOVWidgets
+	if not Widgets or not Widgets.Frame then
+		Widgets = EnsureFOVWidgets()
+	end
 	if not Widgets or not Widgets.Frame then
 		return
 	end
 
 	local Frame, Stroke = Widgets.Frame, Widgets.Stroke
 
-	if Environment.Settings.Enabled and FOV.Enabled and FOV.Visible then
+	if Active then
 		local Radius = math.max(FOV.Amount or 150, 1)
 		local Color = Environment.Locked and FOV.LockedColor or FOV.Color
 		local Transparency = type(FOV.Transparency) == "number" and math.clamp(FOV.Transparency, 0, 1) or 0.5
 		local Alpha = 1 - Transparency -- 1 = видно, 0 = прозрачно
 
-		Frame.Position = UDim2.fromOffset(MousePosition.X, MousePosition.Y)
-		Frame.Size = UDim2.fromOffset(Radius * 2, Radius * 2)
-		Frame.BackgroundColor3 = Color
-
-		if FOV.Filled then
-			Frame.BackgroundTransparency = Alpha
-			Stroke.Enabled = false
-		else
-			Frame.BackgroundTransparency = 1
-			Stroke.Enabled = true
-			Stroke.Color = Color
-			Stroke.Thickness = math.max(FOV.Thickness or 1, 1)
-			Stroke.Transparency = Alpha
+		if FOVCache.PX ~= MousePosition.X or FOVCache.PY ~= MousePosition.Y then
+			FOVCache.PX, FOVCache.PY = MousePosition.X, MousePosition.Y
+			Frame.Position = UDim2.fromOffset(MousePosition.X, MousePosition.Y)
+		end
+		if FOVCache.Radius ~= Radius then
+			FOVCache.Radius = Radius
+			Frame.Size = UDim2.fromOffset(Radius * 2, Radius * 2)
+		end
+		if FOVCache.Color ~= Color then
+			FOVCache.Color = Color
+			Frame.BackgroundColor3 = Color
 		end
 
-		Frame.Visible = true
+		if FOV.Filled then
+			if FOVCache.BgAlpha ~= Alpha then
+				FOVCache.BgAlpha = Alpha
+				Frame.BackgroundTransparency = Alpha
+			end
+			if FOVCache.StrokeEnabled ~= false then
+				FOVCache.StrokeEnabled = false
+				Stroke.Enabled = false
+			end
+		else
+			if FOVCache.BgAlpha ~= 1 then
+				FOVCache.BgAlpha = 1
+				Frame.BackgroundTransparency = 1
+			end
+			if FOVCache.StrokeEnabled ~= true then
+				FOVCache.StrokeEnabled = true
+				Stroke.Enabled = true
+			end
+			if FOVCache.StrokeColor ~= Color then
+				FOVCache.StrokeColor = Color
+				Stroke.Color = Color
+			end
+			local Thick = math.max(FOV.Thickness or 1, 1)
+			if FOVCache.StrokeThick ~= Thick then
+				FOVCache.StrokeThick = Thick
+				Stroke.Thickness = Thick
+			end
+			if FOVCache.StrokeAlpha ~= Alpha then
+				FOVCache.StrokeAlpha = Alpha
+				Stroke.Transparency = Alpha
+			end
+		end
+
+		if FOVCache.Visible ~= true then
+			FOVCache.Visible = true
+			Frame.Visible = true
+		end
 	else
-		Frame.Visible = false
+		if FOVCache.Visible ~= false then
+			FOVCache.Visible = false
+			Frame.Visible = false
+		end
 	end
 end
 
 --// Frame
 
 local function OnRenderStepped(DeltaTime)
-	local MousePosition = GetAimPosition()
+	local Settings = Environment.Settings
+	local Aiming = Settings.Enabled and Running
+
+	local FOV = Environment.FOVSettings
+	local FOVActive = Settings.Enabled and FOV.Enabled and FOV.Visible
+
+	-- Позицию мыши запрашиваем только когда она реально нужна
+	-- (аим или видимый кружок FOV), а не каждый кадр впустую
+	local MousePosition = nil
+	if Aiming or FOVActive then
+		MousePosition = GetAimPosition()
+	end
 
 	-- Аимбот выключен или триггер отпущен - снимаем лок немедленно
-	if not (Environment.Settings.Enabled and Running) then
+	if not Aiming then
 		if Environment.Locked then
 			CancelLock()
 		end
-		UpdateFOVCircle(MousePosition)
+		if FOVActive or FOVCache.Visible then
+			UpdateFOVCircle(MousePosition)
+		end
 		return
 	end
 
 	local Camera = GetCamera()
 	if not Camera then
 		CancelLock()
-		UpdateFOVCircle(MousePosition)
+		if FOVActive or FOVCache.Visible then
+			UpdateFOVCircle(MousePosition)
+		end
 		return
 	end
 
@@ -698,7 +776,9 @@ local function OnRenderStepped(DeltaTime)
 		CancelLock()
 	end
 
-	UpdateFOVCircle(MousePosition)
+	if FOVActive or FOVCache.Visible then
+		UpdateFOVCircle(MousePosition)
+	end
 end
 
 --// Input
@@ -837,6 +917,11 @@ function Environment.Functions:Exit()
 		end
 	end)
 	FOVWidgets = nil
+	FOVCache.Visible = false
+	FOVCache.Color = nil
+	FOVCache.StrokeColor = nil
+	FOVCache.BgAlpha = nil
+	FOVCache.StrokeAlpha = nil
 	Environment.FOVCircle.Frame = nil
 	Environment.FOVCircle.Gui = nil
 	Environment.FOVCircle.Removed = true
@@ -971,7 +1056,9 @@ local function CreateDefaultSettings()
 		WallPenetrationAimPart = "Smart", -- Smart / Head / UpperTorso / LowerTorso / HumanoidRootPart
 		WallPenetrationTeamCheck = true, -- не стрелять по союзникам
 		WallPenetrationSticky = true, -- держать выбранную цель, пока она валидна
-		WallPenetrationDesync = true -- позиционный трюк для засчитывания выстрела
+		WallPenetrationDesync = true, -- позиционный трюк для засчитывания выстрела
+		SpreadMultiplier = 1, -- множитель разброса оружия: 0 = без разброса, 1 = как в игре
+		RecoilMultiplier = 1 -- множитель отдачи оружия: 0 = без отдачи, 1 = как в игре
 	}
 end
 
@@ -1021,6 +1108,168 @@ local function SafeRequire(Module)
 	end
 
 	return nil
+end
+
+--// Weapon modifiers (разброс и отдача)
+--
+-- Клиент Rivals хранит параметры каждого оружия в общей таблице
+-- ReplicatedStorage.Modules.ItemLibrary.Items[Name] (Info предмета).
+-- Gun / ClientItem читают оттуда ShootSpread, QuickShotSpread, ShootRecoil и т.д.
+-- Мы запоминаем исходные значения и умножаем их на множители из настроек:
+--   SpreadMultiplier = 0 -> разброс нулевой, 1 -> как в игре;
+--   RecoilMultiplier = 0 -> отдача нулевая, 1 -> как в игре.
+-- При Exit / ResetSettings / возврате ползунков к 1 исходные значения возвращаются.
+
+local SPREAD_FIELDS = {
+	"ShootSpread",
+	"QuickShotSpread",
+	"ShootSpreadPerVelocityUnit",
+	"ShootSpreadPerVelocityLimit"
+}
+
+local RECOIL_FIELDS = {
+	"ShootRecoil",
+	"ShootCameraDisplacementRecoil",
+	"ShootCameraDisplacementRecoilWhileAiming"
+}
+
+local WeaponState = {
+	Library = nil, -- то, что вернул require(ItemLibrary)
+	Originals = {}, -- [Info] = { [Field] = исходное значение }
+	Patched = {}, -- список Info-таблиц, куда мы писали
+	Resolved = false,
+	LastAttempt = -mathhuge
+}
+
+local function RestoreWeaponModifiers()
+	if #WeaponState.Patched == 0 then
+		return
+	end
+
+	for Index = #WeaponState.Patched, 1, -1 do
+		local Info = WeaponState.Patched[Index]
+		local Originals = WeaponState.Originals[Info]
+		if Originals then
+			pcall(function()
+				for Field, Value in pairs(Originals) do
+					Info[Field] = Value
+				end
+			end)
+		end
+	end
+
+	WeaponState.Patched = {}
+end
+
+local function ResolveItemLibrary()
+	if WeaponState.Resolved then
+		return WeaponState.Library
+	end
+
+	local Now = os.clock()
+	if Now - WeaponState.LastAttempt < 1 then
+		return nil
+	end
+	WeaponState.LastAttempt = Now
+
+	local RSModules = ReplicatedStorage and ReplicatedStorage:FindFirstChild("Modules")
+	local ItemLibraryScript = RSModules and RSModules:FindFirstChild("ItemLibrary")
+	local Library = SafeRequire(ItemLibraryScript)
+
+	if type(Library) ~= "table" or type(Library.Items) ~= "table" then
+		return nil
+	end
+
+	if WeaponState.Library ~= Library then
+		WeaponState.Originals = {}
+		WeaponState.Patched = {}
+	end
+
+	WeaponState.Library = Library
+	WeaponState.Resolved = true
+	return Library
+end
+
+local function ApplyWeaponModifiers()
+	local Settings = Environment.Settings
+
+	local Spread = tonumber(Settings.SpreadMultiplier) or 1
+	if Spread < 0 then
+		Spread = 0
+	elseif Spread > 1 then
+		Spread = 1
+	end
+
+	local Recoil = tonumber(Settings.RecoilMultiplier) or 1
+	if Recoil < 0 then
+		Recoil = 0
+	elseif Recoil > 1 then
+		Recoil = 1
+	end
+
+	-- Всегда возвращаем исходные значения, затем применяем множители заново:
+	-- так значения не «перемножаются» при каждом вызове.
+	RestoreWeaponModifiers()
+
+	if Spread == 1 and Recoil == 1 then
+		return true
+	end
+
+	local Library = ResolveItemLibrary()
+	if not Library then
+		return false
+	end
+
+	local Ok = pcall(function()
+		for _, Info in pairs(Library.Items) do
+			if type(Info) == "table" then
+				local Originals = WeaponState.Originals[Info]
+				if not Originals then
+					Originals = {}
+					for _, Field in ipairs(SPREAD_FIELDS) do
+						if type(Info[Field]) == "number" then
+							Originals[Field] = Info[Field]
+						end
+					end
+					for _, Field in ipairs(RECOIL_FIELDS) do
+						if type(Info[Field]) == "number" then
+							Originals[Field] = Info[Field]
+						end
+					end
+					WeaponState.Originals[Info] = Originals
+				end
+
+				local Any = false
+
+				for _, Field in ipairs(SPREAD_FIELDS) do
+					local Base = Originals[Field]
+					if Base then
+						Info[Field] = Base * Spread
+						Any = true
+					end
+				end
+
+				for _, Field in ipairs(RECOIL_FIELDS) do
+					local Base = Originals[Field]
+					if Base then
+						Info[Field] = Base * Recoil
+						Any = true
+					end
+				end
+
+				if Any then
+					WeaponState.Patched[#WeaponState.Patched + 1] = Info
+				end
+			end
+		end
+	end)
+
+	if not Ok then
+		RestoreWeaponModifiers()
+		return false
+	end
+
+	return true
 end
 
 local function ResolveGameModules()
@@ -1618,6 +1867,8 @@ local function TryInstallHook()
 	ActiveGun = Gun
 	Environment.Hooked = true
 	Environment.Available = true
+
+	pcall(ApplyWeaponModifiers)
 	return true
 end
 
@@ -1656,17 +1907,24 @@ local function ConnectWatcher()
 
 	pcall(function()
 		Environment.WatcherConnection = RunService.Heartbeat:Connect(function()
-			if Environment.Hooked then
-				return
-			end
-
 			local Now = os.clock()
 			if Now - LastInstallAttempt < 1 then
 				return
 			end
 			LastInstallAttempt = Now
 
-			pcall(TryInstallHook)
+			if not Environment.Hooked then
+				pcall(TryInstallHook)
+			end
+
+			-- ItemLibrary мог ещё не успеть загрузиться к моменту включения
+			-- ползунков: пробуем применить модификаторы разброса/отдачи.
+			if not WeaponState.Resolved then
+				local Settings = Environment.Settings
+				if (Settings.SpreadMultiplier or 1) ~= 1 or (Settings.RecoilMultiplier or 1) ~= 1 then
+					pcall(ApplyWeaponModifiers)
+				end
+			end
 		end)
 	end)
 end
@@ -1684,6 +1942,13 @@ function Environment.Functions:Exit()
 	RemoveHook()
 	StopWallbangDesync()
 
+	-- Возвращаем оружию исходные разброс и отдачу
+	RestoreWeaponModifiers()
+	WeaponState.Originals = {}
+	WeaponState.Library = nil
+	WeaponState.Resolved = false
+	WeaponState.LastAttempt = -mathhuge
+
 	if getgenv().MaDjugaHook and getgenv().MaDjugaHook.Rivals == Environment then
 		getgenv().MaDjugaHook.Rivals = nil
 	end
@@ -1699,6 +1964,13 @@ end
 function Environment.Functions:ResetSettings()
 	StopWallbangDesync()
 	Environment.Settings = CreateDefaultSettings()
+
+	-- Множители сброшены к 1 -> возвращаем исходные значения ItemLibrary
+	RestoreWeaponModifiers()
+	WeaponState.Originals = {}
+	WeaponState.Library = nil
+	WeaponState.Resolved = false
+	WeaponState.LastAttempt = -mathhuge
 end
 
 function Environment.Functions:SyncState()
@@ -1709,6 +1981,8 @@ function Environment.Functions:SyncState()
 	if not Environment.Hooked then
 		pcall(TryInstallHook)
 	end
+
+	pcall(ApplyWeaponModifiers)
 end
 
 --// Start
@@ -2789,9 +3063,14 @@ local ConfigsSavedSection = ConfigsTab:CreateSection({
 
 local RivalsWallPenSection = nil
 local RivalsTargetSection = nil
+local RivalsWeaponSection = nil
 if RivalsTab and Rivals then
 	RivalsWallPenSection = RivalsTab:CreateSection({
 		Name = "Wall Penetration (прострелы сквозь стены)"
+	})
+
+	RivalsWeaponSection = RivalsTab:CreateSection({
+		Name = "Weapon (разброс и отдача)"
 	})
 
 	RivalsTargetSection = RivalsTab:CreateSection({
@@ -3597,7 +3876,7 @@ CrosshairSettings_CenterDot:AddToggle({
 
 --// Rivals UI (только в игре Rivals)
 
-if Rivals and RivalsWallPenSection and RivalsTargetSection then
+if Rivals and RivalsWallPenSection and RivalsTargetSection and RivalsWeaponSection then
 	local function SyncRivals()
 		if Rivals.Functions and Rivals.Functions.SyncState then
 			pcall(Rivals.Functions.SyncState, Rivals.Functions)
@@ -3680,6 +3959,32 @@ if Rivals and RivalsWallPenSection and RivalsTargetSection then
 		List = {"Smart", "Head", "UpperTorso", "LowerTorso", "HumanoidRootPart"},
 		Nothing = "Smart"
 	}).Default = Rivals.Settings.WallPenetrationAimPart
+
+	-- Разброс оружия: 0 = полностью убрать, 1 = как в игре (по умолчанию)
+	RivalsWeaponSection:AddSlider({
+		Name = "Spread Multiplier (разброс: 0 = нет, 1 = обычный)",
+		Value = Rivals.Settings.SpreadMultiplier,
+		Callback = function(New, Old)
+			Rivals.Settings.SpreadMultiplier = New
+			SyncRivals()
+		end,
+		Min = 0,
+		Max = 1,
+		Decimals = 1 -- 0 нельзя: в UI-библиотеке баг (tostring(nil) -> 'nil' -> %0.nilf)
+	}).Default = Rivals.Settings.SpreadMultiplier
+
+	-- Отдача оружия: 0 = полностью убрать, 1 = как в игре (по умолчанию)
+	RivalsWeaponSection:AddSlider({
+		Name = "Recoil Multiplier (отдача: 0 = нет, 1 = обычная)",
+		Value = Rivals.Settings.RecoilMultiplier,
+		Callback = function(New, Old)
+			Rivals.Settings.RecoilMultiplier = New
+			SyncRivals()
+		end,
+		Min = 0,
+		Max = 1,
+		Decimals = 1 -- 0 нельзя: в UI-библиотеке баг (tostring(nil) -> 'nil' -> %0.nilf)
+	}).Default = Rivals.Settings.RecoilMultiplier
 end
 
 --// Configs UI
