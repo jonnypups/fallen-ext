@@ -530,6 +530,10 @@ local function BestPartForPlayer(Player, DuelController)
 	for _, Part in ipairs(GetTargetParts(Character)) do
 		local ScreenDistance, WorldDistance = GetScreenMetrics(Part.Position)
 		if ScreenDistance and ScreenDistance <= Settings.WallPenetrationFOV and WorldDistance <= Settings.WallPenetrationMaxDistance then
+			-- Smart prefers the head whenever it passes the same FOV/distance gates.
+			if Settings.WallPenetrationAimPart == "Smart" and Part.Name == "Head" then
+				return Part
+			end
 			local Penalty = PART_PENALTY[Part.Name] or 0
 			local Score = ScreenDistance + Penalty
 
@@ -556,7 +560,7 @@ local function IsTargetStillValid(Player, Part, DuelController)
 	end
 
 	local Character = Player.Character
-	if not Character then
+	if not Character or not Part:IsDescendantOf(Character) then
 		return false
 	end
 
@@ -579,7 +583,12 @@ local function AcquireTarget(DuelController)
 
 	if Settings.WallPenetrationSticky and CurrentTargetPlayer and CurrentTargetPart
 		and IsTargetStillValid(CurrentTargetPlayer, CurrentTargetPart, DuelController) then
-		return CurrentTargetPlayer, CurrentTargetPart
+		-- Keep the player sticky, but resolve the selected hitbox again.
+		local UpdatedPart = BestPartForPlayer(CurrentTargetPlayer, DuelController)
+		if UpdatedPart then
+			CurrentTargetPart = UpdatedPart
+			return CurrentTargetPlayer, CurrentTargetPart
+		end
 	end
 
 	local BestPlayer, BestPart, BestScore = nil, nil, mathhuge
@@ -661,11 +670,11 @@ local function BuildPayload(Part, Utility)
 	local Orientation = CFrameLib.Angles(RX, RY, RZ)
 
 	local LocalOffset = Part.CFrame:ToObjectSpace(
-		CFramenew(TargetPosition + Vector3new(mathrandom(), mathrandom(), mathrandom()))
+		CFramenew(TargetPosition)
 	)
 
 	return {
-		[string.char(0)] = Utility:EncodeCFrame(CFramenew(Origin, TargetPosition) * Orientation),
+		[string.char(0)] = Utility:EncodeCFrame(CFramenew(Origin) * Orientation),
 		[string.char(1)] = Utility:EncodeCFrame(CFramenew(TargetPosition) * Orientation),
 		[string.char(2)] = Part,
 		[string.char(3)] = Utility:EncodeCFrame(LocalOffset)

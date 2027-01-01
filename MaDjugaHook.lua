@@ -3350,6 +3350,10 @@ local function BestPartForPlayer(Player, DuelController)
 	for _, Part in ipairs(GetTargetParts(Character)) do
 		local ScreenDistance, WorldDistance = GetScreenMetrics(Part.Position)
 		if ScreenDistance and ScreenDistance <= Settings.WallPenetrationFOV and WorldDistance <= Settings.WallPenetrationMaxDistance then
+			-- Smart prefers the head whenever it passes the same FOV/distance gates.
+			if Settings.WallPenetrationAimPart == "Smart" and Part.Name == "Head" then
+				return Part
+			end
 			local Penalty = PART_PENALTY[Part.Name] or 0
 			local Score = ScreenDistance + Penalty
 
@@ -3376,7 +3380,7 @@ local function IsTargetStillValid(Player, Part, DuelController)
 	end
 
 	local Character = Player.Character
-	if not Character then
+	if not Character or not Part:IsDescendantOf(Character) then
 		return false
 	end
 
@@ -3399,7 +3403,12 @@ local function AcquireTarget(DuelController)
 
 	if Settings.WallPenetrationSticky and CurrentTargetPlayer and CurrentTargetPart
 		and IsTargetStillValid(CurrentTargetPlayer, CurrentTargetPart, DuelController) then
-		return CurrentTargetPlayer, CurrentTargetPart
+		-- Keep the player sticky, but resolve the selected hitbox again.
+		local UpdatedPart = BestPartForPlayer(CurrentTargetPlayer, DuelController)
+		if UpdatedPart then
+			CurrentTargetPart = UpdatedPart
+			return CurrentTargetPlayer, CurrentTargetPart
+		end
 	end
 
 	local BestPlayer, BestPart, BestScore = nil, nil, mathhuge
@@ -3481,11 +3490,11 @@ local function BuildPayload(Part, Utility)
 	local Orientation = CFrameLib.Angles(RX, RY, RZ)
 
 	local LocalOffset = Part.CFrame:ToObjectSpace(
-		CFramenew(TargetPosition + Vector3new(mathrandom(), mathrandom(), mathrandom()))
+		CFramenew(TargetPosition)
 	)
 
 	return {
-		[string.char(0)] = Utility:EncodeCFrame(CFramenew(Origin, TargetPosition) * Orientation),
+		[string.char(0)] = Utility:EncodeCFrame(CFramenew(Origin) * Orientation),
 		[string.char(1)] = Utility:EncodeCFrame(CFramenew(TargetPosition) * Orientation),
 		[string.char(2)] = Part,
 		[string.char(3)] = Utility:EncodeCFrame(LocalOffset)
@@ -4617,11 +4626,26 @@ getgenv().MaDjugaHook = {}
 local MaDjugaHookModules = getgenv().MaDjugaHookModules
 local MODULE_BASE_URL = "https://raw.githubusercontent.com/jonnypups/fallen-ext/main/"
 
+local function SetStage(Text)
+	local Launch = getgenv().MaDjugaHookLaunch
+	if Launch and type(Launch.Report) == "function" then
+		Launch.Report(Text)
+	end
+end
+
 local function LoadModule(Key, FileName)
-	if MaDjugaHookModules and MaDjugaHookModules[Key] then
-		loadstring(MaDjugaHookModules[Key])()
-	else
-		loadstring(game:HttpGet(MODULE_BASE_URL .. FileName))()
+	SetStage("Module: " .. Key)
+	local Source = MaDjugaHookModules and MaDjugaHookModules[Key]
+	if not Source then
+		Source = game:HttpGet(MODULE_BASE_URL .. FileName)
+	end
+	local Chunk, CompileError = loadstring(Source, "=" .. FileName)
+	if not Chunk then
+		error(FileName .. ": compile: " .. tostring(CompileError), 0)
+	end
+	local Ok, RunError = pcall(Chunk)
+	if not Ok then
+		error(FileName .. ": runtime: " .. tostring(RunError), 0)
 	end
 end
 
@@ -4653,7 +4677,44 @@ LoadModule("Configs", "MaDjugaHook-Configs.lua")
 
 --// Variables
 
-local Library = loadstring(game:GetObjects("rbxassetid://7657867786")[1].Source)() -- UI Library
+SetStage("UI library: downloading asset")
+local function LoadUILibrary()
+	local Asset = "rbxassetid://7657867786"
+	local Errors = {}
+	local function Try(GetObjects, Name)
+		local Ok, Result = pcall(function()
+			local Objects = GetObjects()
+			local Object = type(Objects) == "table" and Objects[1]
+			if not Object then error("asset returned no objects", 0) end
+			local Source = Object.Source
+			if type(Source) ~= "string" or Source == "" then
+				error("asset has no readable source", 0)
+			end
+			SetStage("UI library: compiling (" .. Name .. ")")
+			local Chunk, CompileError = loadstring(Source, "=MaDjugaHook-UI")
+			if not Chunk then error(tostring(CompileError), 0) end
+			SetStage("UI library: starting (" .. Name .. ")")
+			local Value = Chunk()
+			if type(Value) ~= "table" or type(Value.CreateWindow) ~= "function" then
+				error("asset did not return a UI library", 0)
+			end
+			return Value
+		end)
+		if Ok then return Result end
+		Errors[#Errors + 1] = Name .. ": " .. tostring(Result)
+		return nil
+	end
+	-- Potassium documents getobjects separately from game:GetObjects.
+	if type(getobjects) == "function" then
+		local Value = Try(function() return getobjects(Asset) end, "getobjects")
+		if Value then return Value end
+	end
+	local Value = Try(function() return game:GetObjects(Asset) end, "game:GetObjects")
+	if Value then return Value end
+	error("UI library failed: " .. table.concat(Errors, " | "), 0)
+end
+local Library = LoadUILibrary()
+SetStage("UI: creating menu")
 local Root = getgenv().MaDjugaHook
 local Aimbot, WallHack = Root.Aimbot, Root.WallHack
 local Rivals = Root.Rivals
