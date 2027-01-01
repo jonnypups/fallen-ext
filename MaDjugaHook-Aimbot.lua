@@ -483,16 +483,19 @@ local function GetGuiParent()
 	return nil
 end
 
+local function ReparentGui(Gui, Parent)
+	Gui.Parent = Parent
+end
+
 local function EnsureFOVWidgets()
 	if FOVWidgets and FOVWidgets.Gui then
-		pcall(function()
-			if not FOVWidgets.Gui.Parent then
-				local Parent = GetGuiParent()
-				if Parent then
-					FOVWidgets.Gui.Parent = Parent
-				end
+		-- Быстрый путь: в 99.9% кадров GUI уже на месте, без pcall-замыкания
+		if not FOVWidgets.Gui.Parent then
+			local Parent = GetGuiParent()
+			if Parent then
+				pcall(ReparentGui, FOVWidgets.Gui, Parent)
 			end
-		end)
+		end
 		return FOVWidgets
 	end
 
@@ -544,60 +547,135 @@ local function EnsureFOVWidgets()
 	return FOVWidgets
 end
 
+-- Кэш последних записанных значений кружка FOV: свойства пишутся только при изменении
+local FOVCache = {
+	Visible = false,
+	PX = 0, PY = 0,
+	Radius = 0,
+	Color = nil,
+	BgAlpha = nil,
+	StrokeEnabled = false,
+	StrokeColor = nil,
+	StrokeThick = 0,
+	StrokeAlpha = nil
+}
+
 local function UpdateFOVCircle(MousePosition)
 	local FOV = Environment.FOVSettings
-	local Widgets = EnsureFOVWidgets()
+	local Active = Environment.Settings.Enabled and FOV.Enabled and FOV.Visible
+
+	-- Кружок выключен и уже скрыт: ничего не создаём и не трогаем GUI
+	if not Active and not FOVCache.Visible then
+		return
+	end
+
+	local Widgets = FOVWidgets
+	if not Widgets or not Widgets.Frame then
+		Widgets = EnsureFOVWidgets()
+	end
 	if not Widgets or not Widgets.Frame then
 		return
 	end
 
 	local Frame, Stroke = Widgets.Frame, Widgets.Stroke
 
-	if Environment.Settings.Enabled and FOV.Enabled and FOV.Visible then
+	if Active then
 		local Radius = math.max(FOV.Amount or 150, 1)
 		local Color = Environment.Locked and FOV.LockedColor or FOV.Color
 		local Transparency = type(FOV.Transparency) == "number" and math.clamp(FOV.Transparency, 0, 1) or 0.5
 		local Alpha = 1 - Transparency -- 1 = видно, 0 = прозрачно
 
-		Frame.Position = UDim2.fromOffset(MousePosition.X, MousePosition.Y)
-		Frame.Size = UDim2.fromOffset(Radius * 2, Radius * 2)
-		Frame.BackgroundColor3 = Color
-
-		if FOV.Filled then
-			Frame.BackgroundTransparency = Alpha
-			Stroke.Enabled = false
-		else
-			Frame.BackgroundTransparency = 1
-			Stroke.Enabled = true
-			Stroke.Color = Color
-			Stroke.Thickness = math.max(FOV.Thickness or 1, 1)
-			Stroke.Transparency = Alpha
+		if FOVCache.PX ~= MousePosition.X or FOVCache.PY ~= MousePosition.Y then
+			FOVCache.PX, FOVCache.PY = MousePosition.X, MousePosition.Y
+			Frame.Position = UDim2.fromOffset(MousePosition.X, MousePosition.Y)
+		end
+		if FOVCache.Radius ~= Radius then
+			FOVCache.Radius = Radius
+			Frame.Size = UDim2.fromOffset(Radius * 2, Radius * 2)
+		end
+		if FOVCache.Color ~= Color then
+			FOVCache.Color = Color
+			Frame.BackgroundColor3 = Color
 		end
 
-		Frame.Visible = true
+		if FOV.Filled then
+			if FOVCache.BgAlpha ~= Alpha then
+				FOVCache.BgAlpha = Alpha
+				Frame.BackgroundTransparency = Alpha
+			end
+			if FOVCache.StrokeEnabled ~= false then
+				FOVCache.StrokeEnabled = false
+				Stroke.Enabled = false
+			end
+		else
+			if FOVCache.BgAlpha ~= 1 then
+				FOVCache.BgAlpha = 1
+				Frame.BackgroundTransparency = 1
+			end
+			if FOVCache.StrokeEnabled ~= true then
+				FOVCache.StrokeEnabled = true
+				Stroke.Enabled = true
+			end
+			if FOVCache.StrokeColor ~= Color then
+				FOVCache.StrokeColor = Color
+				Stroke.Color = Color
+			end
+			local Thick = math.max(FOV.Thickness or 1, 1)
+			if FOVCache.StrokeThick ~= Thick then
+				FOVCache.StrokeThick = Thick
+				Stroke.Thickness = Thick
+			end
+			if FOVCache.StrokeAlpha ~= Alpha then
+				FOVCache.StrokeAlpha = Alpha
+				Stroke.Transparency = Alpha
+			end
+		end
+
+		if FOVCache.Visible ~= true then
+			FOVCache.Visible = true
+			Frame.Visible = true
+		end
 	else
-		Frame.Visible = false
+		if FOVCache.Visible ~= false then
+			FOVCache.Visible = false
+			Frame.Visible = false
+		end
 	end
 end
 
 --// Frame
 
 local function OnRenderStepped(DeltaTime)
-	local MousePosition = GetAimPosition()
+	local Settings = Environment.Settings
+	local Aiming = Settings.Enabled and Running
+
+	local FOV = Environment.FOVSettings
+	local FOVActive = Settings.Enabled and FOV.Enabled and FOV.Visible
+
+	-- Позицию мыши запрашиваем только когда она реально нужна
+	-- (аим или видимый кружок FOV), а не каждый кадр впустую
+	local MousePosition = nil
+	if Aiming or FOVActive then
+		MousePosition = GetAimPosition()
+	end
 
 	-- Аимбот выключен или триггер отпущен - снимаем лок немедленно
-	if not (Environment.Settings.Enabled and Running) then
+	if not Aiming then
 		if Environment.Locked then
 			CancelLock()
 		end
-		UpdateFOVCircle(MousePosition)
+		if FOVActive or FOVCache.Visible then
+			UpdateFOVCircle(MousePosition)
+		end
 		return
 	end
 
 	local Camera = GetCamera()
 	if not Camera then
 		CancelLock()
-		UpdateFOVCircle(MousePosition)
+		if FOVActive or FOVCache.Visible then
+			UpdateFOVCircle(MousePosition)
+		end
 		return
 	end
 
@@ -625,7 +703,9 @@ local function OnRenderStepped(DeltaTime)
 		CancelLock()
 	end
 
-	UpdateFOVCircle(MousePosition)
+	if FOVActive or FOVCache.Visible then
+		UpdateFOVCircle(MousePosition)
+	end
 end
 
 --// Input
@@ -764,6 +844,11 @@ function Environment.Functions:Exit()
 		end
 	end)
 	FOVWidgets = nil
+	FOVCache.Visible = false
+	FOVCache.Color = nil
+	FOVCache.StrokeColor = nil
+	FOVCache.BgAlpha = nil
+	FOVCache.StrokeAlpha = nil
 	Environment.FOVCircle.Frame = nil
 	Environment.FOVCircle.Gui = nil
 	Environment.FOVCircle.Removed = true
