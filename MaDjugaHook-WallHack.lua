@@ -131,7 +131,12 @@ local Environment = getgenv().MaDjugaHook.WallHack
 --// Core Functions
 
 WorldToViewportPoint = function(...)
-	return Camera.WorldToViewportPoint(Camera, ...)
+	-- Камера может пересоздаваться игрой (респавн/переход), поэтому берём актуальную
+	local CurrentCamera = workspace.CurrentCamera
+	if CurrentCamera then
+		Camera = CurrentCamera
+	end
+	return Camera:WorldToViewportPoint(...)
 end
 
 local function GetPlayerTable(Player)
@@ -142,31 +147,47 @@ local function GetPlayerTable(Player)
 	end
 end
 
-local function AssignRigType(Player)
-	local PlayerTable = GetPlayerTable(Player)
-	if not PlayerTable then return end
+local function DetectRig(Character)
+	if not Character then
+		return nil
+	end
 
-	-- Ждём персонажа/определяем риг, но без бесконечной рекурсии
-	local Attempts = 0
-	while not PlayerTable.RigType and Player.Parent and Attempts < 100 do
-		Attempts = Attempts + 1
-
-		local Character = Player.Character
-		if Character then
-			if Character:FindFirstChild("Torso") and not Character:FindFirstChild("LowerTorso") then
-				PlayerTable.RigType = "R6"
-			elseif Character:FindFirstChild("LowerTorso") and not Character:FindFirstChild("Torso") then
-				PlayerTable.RigType = "R15"
+	local Humanoid = Character:FindFirstChildOfClass("Humanoid")
+	if Humanoid then
+		local OkRig, RigType = pcall(function()
+			return Humanoid.RigType
+		end)
+		local RigEnum = Enum and Enum.HumanoidRigType
+		if OkRig and RigEnum then
+			if RigType == RigEnum.R6 then
+				return "R6"
+			elseif RigType == RigEnum.R15 then
+				return "R15"
 			end
-		end
-
-		if not PlayerTable.RigType then
-			wait(0.1)
 		end
 	end
 
-	if not PlayerTable.RigType and Player.Parent then
-		PlayerTable.RigType = "R15" -- fallback для нестандартных ригов
+	if Character:FindFirstChild("LowerTorso") then
+		return "R15"
+	end
+	if Character:FindFirstChild("Torso") then
+		return "R6"
+	end
+
+	return nil
+end
+
+local function AssignRigType(Player, Character)
+	local PlayerTable = GetPlayerTable(Player)
+	if not PlayerTable then return end
+
+	-- Никаких wait внутри Wrap/RenderStepped: определяем риг сразу,
+	-- а если персонаж ещё не прогрузился — ставим R15 и уточним позже.
+	local Rig = DetectRig(Character or Player.Character)
+	if Rig then
+		PlayerTable.RigType = Rig
+	elseif not PlayerTable.RigType then
+		PlayerTable.RigType = "R15"
 	end
 end
 
@@ -194,9 +215,16 @@ local function InitChecks(Player)
 end
 
 local function UpdateCham(Part, Cham)
+	if not Cham or not Cham.Quad1 then
+		return
+	end
+
 	if not Part or not Part:IsA("BasePart") then
 		for i = 1, 6 do
-			Cham["Quad"..tostring(i)].Visible = false
+			local Quad = Cham["Quad"..tostring(i)]
+			if Quad then
+				Quad.Visible = false
+			end
 		end
 		return
 	end
@@ -324,16 +352,27 @@ end
 local Visuals = {
 	AddChams = function(Player)
 		local PlayerTable = GetPlayerTable(Player)
+		if not PlayerTable then return end
+
+		local OldEntireBody = Environment.Visuals.ChamsSettings.EntireBody
+		local OldEnabled = Environment.Visuals.ChamsSettings.Enabled
 
 		local function UpdateRig()
 			for _, v in next, PlayerTable.Chams do
 				for i = 1, 6 do
 					local Quad = v["Quad"..tostring(i)]
-
 					if Quad and Quad.Remove then
-						Quad:Remove()
+						pcall(Quad.Remove, Quad)
 					end
 				end
+			end
+
+			PlayerTable.Chams = {}
+
+			-- Cham-квады создаём только когда Cham реально включён:
+			-- это не тратит лимит Drawing-объектов и не мешает остальному ESP.
+			if not Environment.Visuals.ChamsSettings.Enabled then
+				return
 			end
 
 			if PlayerTable.RigType == "R15" then
@@ -369,35 +408,59 @@ local Visuals = {
 
 			for _, v in next, PlayerTable.Chams do
 				for i = 1, 6 do
-					v["Quad"..tostring(i)] = Drawingnew("Quad")
+					local OkQuad, Quad = pcall(Drawingnew, "Quad")
+					if OkQuad and Quad then
+						v["Quad"..tostring(i)] = Quad
+					end
 				end
 			end
 		end
 
-		local OldEntireBody = Environment.Visuals.ChamsSettings.EntireBody
+		pcall(UpdateRig)
 
-		UpdateRig(); PlayerTable.Connections.Chams = RunService.RenderStepped:Connect(function()
+		PlayerTable.Connections.Chams = RunService.RenderStepped:Connect(function()
 			local Character = Player.Character
-			for i, v in next, PlayerTable.Chams do
-				UpdateCham(Character and Character:FindFirstChild(i), v)
+
+			if Character then
+				local Rig = DetectRig(Character)
+				if Rig and Rig ~= PlayerTable.RigType then
+					PlayerTable.RigType = Rig
+					pcall(UpdateRig)
+				end
 			end
 
-			if Environment.Visuals.ChamsSettings.Enabled then
-				if Environment.Visuals.ChamsSettings.EntireBody ~= OldEntireBody then
-					UpdateRig(); OldEntireBody = Environment.Visuals.ChamsSettings.EntireBody
-				end
+			if Environment.Visuals.ChamsSettings.Enabled ~= OldEnabled then
+				OldEnabled = Environment.Visuals.ChamsSettings.Enabled
+				pcall(UpdateRig)
+			elseif OldEnabled and Environment.Visuals.ChamsSettings.EntireBody ~= OldEntireBody then
+				OldEntireBody = Environment.Visuals.ChamsSettings.EntireBody
+				pcall(UpdateRig)
+			end
+
+			if not OldEnabled or not Character then
+				return
+			end
+
+			for i, v in next, PlayerTable.Chams do
+				UpdateCham(Character:FindFirstChild(i), v)
 			end
 		end)
 	end,
 
 	AddESP = function(Player)
 		local PlayerTable = GetPlayerTable(Player)
+		if not PlayerTable then return end
 
 		PlayerTable.ESP = Drawingnew("Text")
 
 		PlayerTable.Connections.ESP = RunService.RenderStepped:Connect(function()
-			if Player.Character and Player.Character:FindFirstChildOfClass("Humanoid") and Player.Character:FindFirstChild("HumanoidRootPart") and Player.Character:FindFirstChild("Head") and Environment.Settings.Enabled then
-				local Vector, OnScreen = WorldToViewportPoint(Player.Character.Head.Position)
+			local Character = Player.Character
+			local Humanoid = Character and Character:FindFirstChildOfClass("Humanoid")
+			local Head = Character and Character:FindFirstChild("Head")
+			local HumanoidRootPart = Character and Character:FindFirstChild("HumanoidRootPart")
+
+			if Humanoid and Head and HumanoidRootPart and Environment.Settings.Enabled then
+				local Vector, OnScreen = WorldToViewportPoint(Head.Position)
 
 				PlayerTable.ESP.Visible = Environment.Visuals.ESPSettings.Enabled
 
@@ -405,34 +468,44 @@ local Visuals = {
 					PlayerTable.ESP.Visible = PlayerTable.Checks.Alive and PlayerTable.Checks.Team and true or false
 
 					if PlayerTable.ESP.Visible then
+						local ESPSettings = Environment.Visuals.ESPSettings
+
 						PlayerTable.ESP.Center = true
-						PlayerTable.ESP.Size = Environment.Visuals.ESPSettings.TextSize
-						PlayerTable.ESP.Outline = Environment.Visuals.ESPSettings.Outline
-						PlayerTable.ESP.OutlineColor = Environment.Visuals.ESPSettings.OutlineColor
-						PlayerTable.ESP.Color = Environment.Visuals.ESPSettings.TextColor
-						PlayerTable.ESP.Transparency = Environment.Visuals.ESPSettings.TextTransparency
-						PlayerTable.ESP.Font = Environment.Visuals.ESPSettings.TextFont
+						PlayerTable.ESP.Size = ESPSettings.TextSize
+						PlayerTable.ESP.Outline = ESPSettings.Outline
+						PlayerTable.ESP.OutlineColor = ESPSettings.OutlineColor
+						PlayerTable.ESP.Color = ESPSettings.TextColor
+						PlayerTable.ESP.Transparency = ESPSettings.TextTransparency
+						PlayerTable.ESP.Font = ESPSettings.TextFont
 
+						local LocalCharacter = LocalPlayer.Character
+						local LocalRoot = LocalCharacter and LocalCharacter:FindFirstChild("HumanoidRootPart")
+						local Distance = 0
+						if LocalRoot then
+							Distance = mathfloor((HumanoidRootPart.Position - LocalRoot.Position).Magnitude)
+						end
+
+						local DisplayName = Player.DisplayName or Player.Name
 						local Parts, Content, Tool = {
-							Health = "("..tostring(mathfloor(Player.Character.Humanoid.Health))..")",
-							Distance = "["..tostring(mathfloor((Player.Character.HumanoidRootPart.Position or Vector3zero - (LocalPlayer.Character.HumanoidRootPart.Position or Vector3zero)).Magnitude)).."]",
-							Name = Player.DisplayName == Player.Name and Player.Name or Player.DisplayName.." {"..Player.Name.."}"
-						}, "", Player.Character:FindFirstChildOfClass("Tool")
+							Health = "("..tostring(mathfloor(Humanoid.Health))..")",
+							Distance = "["..tostring(Distance).."]",
+							Name = DisplayName == Player.Name and Player.Name or DisplayName.." {"..Player.Name.."}"
+						}, "", Character:FindFirstChildOfClass("Tool")
 
-						if Environment.Visuals.ESPSettings.DisplayName then
+						if ESPSettings.DisplayName then
 							Content = Parts.Name..Content
 						end
 
-						if Environment.Visuals.ESPSettings.DisplayHealth then
-							Content = Parts.Health..(Environment.Visuals.ESPSettings.DisplayName and " " or "")..Content
+						if ESPSettings.DisplayHealth then
+							Content = Parts.Health..(ESPSettings.DisplayName and " " or "")..Content
 						end
 
-						if Environment.Visuals.ESPSettings.DisplayDistance then
+						if ESPSettings.DisplayDistance then
 							Content = Content.." "..Parts.Distance
 						end
 
 						PlayerTable.ESP.Text = (Tool and "["..Tool.Name.."]\n" or "")..Content
-						PlayerTable.ESP.Position = Vector2new(Vector.X, Vector.Y - Environment.Visuals.ESPSettings.Offset - (Tool and 10 or 0))
+						PlayerTable.ESP.Position = Vector2new(Vector.X, Vector.Y - ESPSettings.Offset - (Tool and 10 or 0))
 					end
 				else
 					PlayerTable.ESP.Visible = false
@@ -781,28 +854,24 @@ local Visuals = {
 --// Functions
 
 local function Wrap(Player)
-	if not GetPlayerTable(Player) then
-		local Table, Value = nil, {Name = Player.Name, Checks = {Alive = true, Team = true}, Connections = {}, ESP = nil, Tracer = nil, HeadDot = nil, HealthBar = {Main = nil, Outline = nil}, Box = {Square = nil, TopLeftLine = nil, TopRightLine = nil, BottomLeftLine = nil, BottomRightLine = nil}, Chams = {}}
-
-		for _, v in next, Environment.WrappedPlayers do
-			if v[1] == Player.Name then
-				Table = v
-			end
-		end
-
-		if not Table then
-			Environment.WrappedPlayers[#Environment.WrappedPlayers + 1] = Value
-			AssignRigType(Player)
-			InitChecks(Player)
-
-			Visuals.AddChams(Player)
-			Visuals.AddESP(Player)
-			Visuals.AddTracer(Player)
-			Visuals.AddBox(Player)
-			Visuals.AddHeadDot(Player)
-			Visuals.AddHealthBar(Player)
-		end
+	if Player == LocalPlayer or GetPlayerTable(Player) then
+		return
 	end
+
+	local Value = {Name = Player.Name, Checks = {Alive = true, Team = true}, Connections = {}, ESP = nil, Tracer = nil, HeadDot = nil, HealthBar = {Main = nil, Outline = nil}, Box = {Square = nil, TopLeftLine = nil, TopRightLine = nil, BottomLeftLine = nil, BottomRightLine = nil}, Chams = {}}
+
+	Environment.WrappedPlayers[#Environment.WrappedPlayers + 1] = Value
+	AssignRigType(Player)
+	InitChecks(Player)
+
+	-- ESP создаём первым и каждый визуал отдельно: ошибка в одном
+	-- (например, лимит Drawing) не должна отключать остальные.
+	pcall(Visuals.AddESP, Player)
+	pcall(Visuals.AddTracer, Player)
+	pcall(Visuals.AddBox, Player)
+	pcall(Visuals.AddHeadDot, Player)
+	pcall(Visuals.AddHealthBar, Player)
+	pcall(Visuals.AddChams, Player)
 end
 
 local function UnWrap(Player)
@@ -816,53 +885,57 @@ local function UnWrap(Player)
 
 	if Table then
 		for _, v in next, Table.Connections do
-			v:Disconnect()
+			pcall(function()
+				v:Disconnect()
+			end)
 		end
+		Table.Connections = {}
 
 		pcall(function()
-			Table.ESP:Remove()
-			Table.Tracer:Remove()
-			Table.HeadDot:Remove()
-			Table.HealthBar.Main:Remove()
-			Table.HealthBar.Outline:Remove()
+			if Table.ESP then Table.ESP:Remove() end
+			if Table.Tracer then Table.Tracer:Remove() end
+			if Table.HeadDot then Table.HeadDot:Remove() end
+			if Table.HealthBar.Main then Table.HealthBar.Main:Remove() end
+			if Table.HealthBar.Outline then Table.HealthBar.Outline:Remove() end
 		end)
 
 		for _, v in next, Table.Box do
-			if not v.Remove then
-				continue
-			else
-				v:Remove()
+			if type(v) == "table" and v.Remove then
+				pcall(v.Remove, v)
 			end
 		end
 
 		for _, v in next, Table.Chams do
 			for _, v2 in next, v do
-				if not v2.Remove then
-					continue
-				else
-					v2:Remove()
+				if v2 and v2.Remove then
+					pcall(v2.Remove, v2)
 				end
 			end
 		end
 
-		Environment.WrappedPlayers[Index] = nil
+		table.remove(Environment.WrappedPlayers, Index)
 	end
 end
 
 local function Load()
+	ServiceConnections = {}
+
 	Visuals.AddCrosshair()
 
-	ServiceConnections.PlayerAddedConnection = Players.PlayerAdded:Connect(Wrap)
-	ServiceConnections.PlayerRemovingConnection = Players.PlayerRemoving:Connect(UnWrap)
+	ServiceConnections.PlayerAddedConnection = Players.PlayerAdded:Connect(function(Player)
+		pcall(Wrap, Player)
+	end)
+	ServiceConnections.PlayerRemovingConnection = Players.PlayerRemoving:Connect(function(Player)
+		pcall(UnWrap, Player)
+	end)
 
+	-- Без wait внутри RenderStepped: просто проверяем, все ли игроки обёрнуты
 	ServiceConnections.ReWrapPlayers = RunService.RenderStepped:Connect(function()
 		for _, v in next, Players:GetPlayers() do
-			if v ~= LocalPlayer then
-				Wrap(v)
+			if v ~= LocalPlayer and not GetPlayerTable(v) then
+				pcall(Wrap, v)
 			end
 		end
-
-		wait(30)
 	end)
 end
 
@@ -872,35 +945,43 @@ Environment.Functions = {}
 
 function Environment.Functions:Exit()
 	for _, v in next, ServiceConnections do
-		v:Disconnect()
+		pcall(function()
+			v:Disconnect()
+		end)
 	end
+	ServiceConnections = {}
 
 	for _, v in next, Environment.Crosshair.Parts do
-		v:Remove()
+		pcall(function()
+			v:Remove()
+		end)
 	end
 
 	for _, v in next, Players:GetPlayers() do
 		if v ~= LocalPlayer then
-			UnWrap(v)
+			pcall(UnWrap, v)
 		end
 	end
 
-	getgenv().MaDjugaHook.WallHack.Functions = nil
-	getgenv().MaDjugaHook.WallHack = nil
-
-	Load = nil; GetPlayerTable = nil; AssignRigType = nil; InitChecks = nil; UpdateCham = nil; Visuals = nil; Wrap = nil; UnWrap = nil
+	local Root = getgenv().MaDjugaHook
+	if Root and Root.WallHack == Environment then
+		Root.WallHack = nil
+	end
 end
 
 function Environment.Functions:Restart()
 	for _, v in next, Players:GetPlayers() do
 		if v ~= LocalPlayer then
-			UnWrap(v)
+			pcall(UnWrap, v)
 		end
 	end
 
 	for _, v in next, ServiceConnections do
-		v:Disconnect()
+		pcall(function()
+			v:Disconnect()
+		end)
 	end
+	ServiceConnections = {}
 
 	Load()
 end
