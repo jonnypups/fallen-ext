@@ -1092,6 +1092,21 @@ getgenv().MaDjugaHook.WallHack = {
 			OutlineColor = Color3fromRGB(0, 0, 0),
 			Blue = 50,
 			Type = 3 -- 1 - Top; 2 - Bottom; 3 - Left; 4 - Right
+		},
+
+		-- Цвет визуалов игрока, на которого наведён аимбот (Aimbot.Locked)
+		AimTargetSettings = {
+			Enabled = true,
+			Color = Color3fromRGB(255, 80, 80)
+		},
+
+		-- Линия (snapline) к игроку, на которого наведён аимбот / Silent Aim
+		SnaplinesSettings = {
+			Enabled = true,
+			Type = 1, -- 1 - Bottom; 2 - Center; 3 - Mouse
+			Transparency = 0.7,
+			Thickness = 1,
+			Color = Color3fromRGB(255, 255, 255)
 		}
 	},
 
@@ -1115,6 +1130,8 @@ getgenv().MaDjugaHook.WallHack = {
 
 		Parts = {}
 	},
+
+	SnapLine = { Frame = nil },
 
 	WrappedPlayers = {}
 }
@@ -1827,6 +1844,43 @@ end
 
 --// Visual updates
 
+-- Игрок, на которого наведён аимбот в этом кадре (Aimbot.Locked), и
+-- настройки подсветки/снаплайна цели
+local FrameAimTarget = nil
+local SnapLine = nil
+local SnapLineCache = { Visible = false }
+
+local function GetAimTargetPlayer()
+	local Root = getgenv().MaDjugaHook
+	local Aimbot = Root and Root.Aimbot
+	if type(Aimbot) ~= "table" then
+		return nil
+	end
+
+	local Settings = Aimbot.Settings
+	if type(Settings) ~= "table" or not Settings.Enabled then
+		return nil
+	end
+
+	local Target = Aimbot.Locked
+	if Target and Target.Parent then
+		return Target
+	end
+
+	return nil
+end
+
+-- Цвет визуала: для цели аима — настроенный цвет, для остальных — обычный
+local function ResolveVisualColor(DefaultColor, IsTarget)
+	if IsTarget then
+		local TargetSettings = Environment.Visuals.AimTargetSettings
+		if TargetSettings and TargetSettings.Enabled then
+			return TargetSettings.Color or DefaultColor
+		end
+	end
+	return DefaultColor
+end
+
 local function HideESP(ESP)
 	if ESP and (ESP.Visible or ESP.Cache.Vis ~= false) then
 		ESP.Visible = false
@@ -1837,7 +1891,7 @@ local function HideESP(ESP)
 	end
 end
 
-local function UpdateESP(PlayerTable, Player, Character, Humanoid, Head, HRP)
+local function UpdateESP(PlayerTable, Player, Character, Humanoid, Head, HRP, IsTarget)
 	local ESP = PlayerTable.ESP
 	if not ESP or not ESP.Label then
 		return
@@ -1880,7 +1934,7 @@ local function UpdateESP(PlayerTable, Player, Character, Humanoid, Head, HRP)
 	local Label = ESP.Label
 
 	WriteProp(Label, "Text", Cache, "Text", Text)
-	WriteProp(Label, "TextColor3", Cache, "TextColor", ESPSettings.TextColor)
+	WriteProp(Label, "TextColor3", Cache, "TextColor", ResolveVisualColor(ESPSettings.TextColor, IsTarget))
 	WriteProp(Label, "TextSize", Cache, "TextSize", ESPSettings.TextSize or 14)
 	WriteProp(Label, "TextTransparency", Cache, "TextAlpha", ToAlpha(ESPSettings.TextTransparency))
 	WriteProp(Label, "Font", Cache, "Font", ResolveFont(ESPSettings.TextFont) or Label.Font)
@@ -1898,7 +1952,7 @@ local function UpdateESP(PlayerTable, Player, Character, Humanoid, Head, HRP)
 	ESP.Text = Text
 end
 
-local function UpdateTracer(PlayerTable, Head, HRP)
+local function UpdateTracer(PlayerTable, Head, HRP, IsTarget)
 	local Tracer = PlayerTable.Tracer
 	if not Tracer or not Tracer.Frame then
 		return
@@ -1941,7 +1995,7 @@ local function UpdateTracer(PlayerTable, Head, HRP)
 		FromX, FromY = Viewport.X / 2, Viewport.Y
 	end
 
-	SetLine(Tracer.Frame, FromX, FromY, ToX, ToY, TS.Thickness, TS.Color, TS.Transparency, Cache)
+	SetLine(Tracer.Frame, FromX, FromY, ToX, ToY, TS.Thickness, ResolveVisualColor(TS.Color, IsTarget), TS.Transparency, Cache)
 end
 
 local function HideBox(Box)
@@ -1953,7 +2007,7 @@ local function HideBox(Box)
 	end
 end
 
-local function UpdateBox(PlayerTable, Head, HRP)
+local function UpdateBox(PlayerTable, Head, HRP, IsTarget)
 	local Box = PlayerTable.Box
 	if not Box or not Box.Frame then
 		return
@@ -1974,16 +2028,17 @@ local function UpdateBox(PlayerTable, Head, HRP)
 
 	local MinX, MinY, MaxX, MaxY = GetBoxBounds(HRP, Head, BS.Increase)
 	local Frame = Box.Frame
+	local BoxColor = ResolveVisualColor(BS.Color, IsTarget)
 
 	WriteOffset(Frame, "Position", Cache, "PX", "PY", MinX, MinY)
 	WriteOffset(Frame, "Size", Cache, "SX", "SY", MaxX - MinX, MaxY - MinY)
-	WriteProp(Frame, "BackgroundColor3", Cache, "BgColor", BS.Color)
+	WriteProp(Frame, "BackgroundColor3", Cache, "BgColor", BoxColor)
 	WriteProp(Frame, "BackgroundTransparency", Cache, "BgAlpha", BS.Filled and ToAlpha(BS.Transparency) or 1)
 	WriteProp(Frame, "Visible", Cache, "Visible", true)
 
 	if Box.Stroke then
 		WriteProp(Box.Stroke, "Enabled", Cache, "SEnabled", not BS.Filled)
-		WriteProp(Box.Stroke, "Color", Cache, "SColor", BS.Color)
+		WriteProp(Box.Stroke, "Color", Cache, "SColor", BoxColor)
 		WriteProp(Box.Stroke, "Thickness", Cache, "SThick", mathmax(BS.Thickness or 1, 1))
 		WriteProp(Box.Stroke, "Transparency", Cache, "SAlpha", ToAlpha(BS.Transparency))
 	end
@@ -1998,7 +2053,7 @@ local function HideHeadDot(HeadDot)
 	end
 end
 
-local function UpdateHeadDot(PlayerTable, Head)
+local function UpdateHeadDot(PlayerTable, Head, IsTarget)
 	local HeadDot = PlayerTable.HeadDot
 	if not HeadDot or not HeadDot.Frame then
 		return
@@ -2022,15 +2077,16 @@ local function UpdateHeadDot(PlayerTable, Head)
 	local Radius = mathmax(mathabs(Top.Y - Bottom.Y) / 2, 2)
 
 	local Frame = HeadDot.Frame
+	local DotColor = ResolveVisualColor(HDS.Color, IsTarget)
 	WriteOffset(Frame, "Position", Cache, "PX", "PY", Vector.X, Vector.Y)
 	WriteOffset(Frame, "Size", Cache, "SX", "SY", Radius * 2, Radius * 2)
-	WriteProp(Frame, "BackgroundColor3", Cache, "BgColor", HDS.Color)
+	WriteProp(Frame, "BackgroundColor3", Cache, "BgColor", DotColor)
 	WriteProp(Frame, "BackgroundTransparency", Cache, "BgAlpha", HDS.Filled and ToAlpha(HDS.Transparency) or 1)
 	WriteProp(Frame, "Visible", Cache, "Visible", true)
 
 	if HeadDot.Stroke then
 		WriteProp(HeadDot.Stroke, "Enabled", Cache, "SEnabled", true)
-		WriteProp(HeadDot.Stroke, "Color", Cache, "SColor", HDS.Color)
+		WriteProp(HeadDot.Stroke, "Color", Cache, "SColor", DotColor)
 		WriteProp(HeadDot.Stroke, "Thickness", Cache, "SThick", mathmax(HDS.Thickness or 1, 1))
 		WriteProp(HeadDot.Stroke, "Transparency", Cache, "SAlpha", HDS.Filled and 1 or ToAlpha(HDS.Transparency))
 	end
@@ -2058,7 +2114,7 @@ local function HideHealthBar(HealthBar)
 	end
 end
 
-local function UpdateHealthBar(PlayerTable, Humanoid, Head, HRP)
+local function UpdateHealthBar(PlayerTable, Humanoid, Head, HRP, IsTarget)
 	local HealthBar = PlayerTable.HealthBar
 	if not HealthBar.Main or not HealthBar.Outline then
 		return
@@ -2118,7 +2174,7 @@ local function UpdateHealthBar(PlayerTable, Humanoid, Head, HRP)
 	end
 
 	local Green = mathfloor(Fraction * 255)
-	WriteProp(Main, "BackgroundColor3", Cache, "MainColor", Color3fromRGB(255 - Green, Green, HBS.Blue or 50))
+	WriteProp(Main, "BackgroundColor3", Cache, "MainColor", ResolveVisualColor(Color3fromRGB(255 - Green, Green, HBS.Blue or 50), IsTarget))
 	WriteProp(Main, "BackgroundTransparency", Cache, "MainAlpha", ToAlpha(HBS.Transparency))
 	WriteProp(Main, "Visible", Cache, "MVisible", true)
 
@@ -2146,7 +2202,7 @@ local function SetHighlightParent(Highlight, Character)
 	Highlight.Parent = Character
 end
 
-local function UpdateChams(PlayerTable, Character)
+local function UpdateChams(PlayerTable, Character, IsTarget)
 	local CS = Environment.Visuals.ChamsSettings
 	local Chams = PlayerTable.Chams
 
@@ -2202,7 +2258,7 @@ local function UpdateChams(PlayerTable, Character)
 		Chams.Enabled = true
 	end
 
-	local Color = CS.Color
+	local Color = ResolveVisualColor(CS.Color, IsTarget)
 	if Chams.Color ~= Color then
 		Highlight.FillColor = Color
 		Highlight.OutlineColor = Color
@@ -2268,17 +2324,87 @@ local function UpdatePlayer(PlayerTable, Player)
 	end
 
 	if Settings.Enabled and Character and Humanoid and Head and HRP then
+		local IsTarget = FrameAimTarget ~= nil and FrameAimTarget == Player
 		ResetGeo()
-		pcall(UpdateESP, PlayerTable, Player, Character, Humanoid, Head, HRP)
-		pcall(UpdateTracer, PlayerTable, Head, HRP)
-		pcall(UpdateBox, PlayerTable, Head, HRP)
-		pcall(UpdateHeadDot, PlayerTable, Head)
-		pcall(UpdateHealthBar, PlayerTable, Humanoid, Head, HRP)
+		pcall(UpdateESP, PlayerTable, Player, Character, Humanoid, Head, HRP, IsTarget)
+		pcall(UpdateTracer, PlayerTable, Head, HRP, IsTarget)
+		pcall(UpdateBox, PlayerTable, Head, HRP, IsTarget)
+		pcall(UpdateHeadDot, PlayerTable, Head, IsTarget)
+		pcall(UpdateHealthBar, PlayerTable, Humanoid, Head, HRP, IsTarget)
 	else
 		HideAllWidgets(PlayerTable)
 	end
 
-	pcall(UpdateChams, PlayerTable, Character)
+	local IsTarget = FrameAimTarget ~= nil and FrameAimTarget == Player
+	pcall(UpdateChams, PlayerTable, Character, IsTarget)
+end
+
+--// Snaplines (линия к игроку, на которого наведён аимбот / Silent Aim)
+
+local function EnsureSnapLine(Parent)
+	if SnapLine then
+		if SnapLine.Parent then
+			return SnapLine
+		end
+		SnapLine = nil
+		SnapLineCache = { Visible = false }
+	end
+
+	if not Parent then
+		return nil
+	end
+
+	local Ok, Frame = pcall(NewLineFrame, Parent, "MaDjugaHook_Snapline")
+	if Ok and Frame then
+		Frame.ZIndex = 2
+		SnapLine = Frame
+		SnapLineCache = { Visible = false }
+		Environment.SnapLine.Frame = Frame
+	end
+
+	return SnapLine
+end
+
+local function UpdateSnapline()
+	local SS = Environment.Visuals.SnaplinesSettings
+	local Frame = SnapLine
+	local Target = FrameAimTarget
+
+	if not Frame or not Environment.Settings.Enabled or not SS or not SS.Enabled or not Target or not Target.Parent then
+		HideLine(Frame, SnapLineCache)
+		return
+	end
+
+	local Root = getgenv().MaDjugaHook
+	local Aimbot = Root and Root.Aimbot
+	local Part = Aimbot and Aimbot.LockedPart
+	if not Part or not Part.Parent or Aimbot.Locked ~= Target then
+		local Character = Target.Character
+		Part = Character and (Character:FindFirstChild("Head") or Character:FindFirstChild("HumanoidRootPart"))
+	end
+	if not Part then
+		HideLine(Frame, SnapLineCache)
+		return
+	end
+
+	local Vector, OnScreen = WorldToViewportPoint(Part.Position)
+	if not OnScreen or Vector.Z <= 0 then
+		HideLine(Frame, SnapLineCache)
+		return
+	end
+
+	local Viewport = GeoViewport()
+	local FromX, FromY
+	if SS.Type == 2 then
+		FromX, FromY = Viewport.X / 2, Viewport.Y / 2
+	elseif SS.Type == 3 then
+		local Mouse = GeoMouse()
+		FromX, FromY = Mouse.X, Mouse.Y
+	else
+		FromX, FromY = Viewport.X / 2, Viewport.Y
+	end
+
+	SetLine(Frame, FromX, FromY, Vector.X, Vector.Y, SS.Thickness, SS.Color, SS.Transparency, SnapLineCache)
 end
 
 --// Crosshair
@@ -2459,10 +2585,14 @@ end
 
 local function OnRender()
 	FrameCamera = GetCamera()
+	FrameAimTarget = GetAimTargetPlayer()
 
 	local Parent = EnsureGui()
 	if Parent and not Environment.Crosshair.Parts.LeftLine then
 		EnsureCrosshair(Parent)
+	end
+	if Parent then
+		EnsureSnapLine(Parent)
 	end
 
 	local PlayersList = Players:GetPlayers()
@@ -2488,6 +2618,8 @@ local function OnRender()
 		pcall(UpdateCrosshair)
 		CrosshairShown = CrosshairEnabled
 	end
+
+	pcall(UpdateSnapline)
 end
 
 local function Load()
@@ -2537,6 +2669,14 @@ local function Teardown()
 	CrosshairCaches = nil
 	CrosshairShown = false
 	FrameCamera = nil
+	FrameAimTarget = nil
+
+	if SnapLine then
+		DestroyWidget(SnapLine)
+		SnapLine = nil
+	end
+	SnapLineCache = { Visible = false }
+	Environment.SnapLine.Frame = nil
 
 	if Gui then
 		pcall(function()
@@ -2624,6 +2764,19 @@ function Environment.Functions:ResetSettings()
 			OutlineColor = Color3fromRGB(0, 0, 0),
 			Blue = 50,
 			Type = 3 -- 1 - Top; 2 - Bottom; 3 - Left; 4 - Right
+		},
+
+		AimTargetSettings = {
+			Enabled = true,
+			Color = Color3fromRGB(255, 80, 80)
+		},
+
+		SnaplinesSettings = {
+			Enabled = true,
+			Type = 1, -- 1 - Bottom; 2 - Center; 3 - Mouse
+			Transparency = 0.7,
+			Thickness = 1,
+			Color = Color3fromRGB(255, 255, 255)
 		}
 	}
 
@@ -2749,7 +2902,8 @@ local function CreateDefaultSettings()
 		WallPenetrationSticky = true, -- держать выбранную цель, пока она валидна
 		WallPenetrationDesync = true, -- позиционный трюк для засчитывания выстрела
 		SpreadMultiplier = 1, -- множитель разброса оружия: 0 = без разброса, 1 = как в игре
-		RecoilMultiplier = 1 -- множитель отдачи оружия: 0 = без отдачи, 1 = как в игре
+		RecoilMultiplier = 1, -- множитель отдачи оружия: 0 = без отдачи, 1 = как в игре
+		FireRateMultiplier = 1 -- скорострельность: 1 = как в игре, 5 = в 5 раз быстрее
 	}
 end
 
@@ -2801,14 +2955,18 @@ local function SafeRequire(Module)
 	return nil
 end
 
---// Weapon modifiers (разброс и отдача)
+--// Weapon modifiers (разброс, отдача и скорострельность)
 --
 -- Клиент Rivals хранит параметры каждого оружия в общей таблице
 -- ReplicatedStorage.Modules.ItemLibrary.Items[Name] (Info предмета).
--- Gun / ClientItem читают оттуда ShootSpread, QuickShotSpread, ShootRecoil и т.д.
--- Мы запоминаем исходные значения и умножаем их на множители из настроек:
---   SpreadMultiplier = 0 -> разброс нулевой, 1 -> как в игре;
---   RecoilMultiplier = 0 -> отдача нулевая, 1 -> как в игре.
+-- Gun / ClientItem читают оттуда ShootSpread, QuickShotSpread, ShootRecoil,
+-- ShootCooldown и т.д. Мы запоминаем исходные значения и применяем настройки:
+--   SpreadMultiplier   = 0 -> разброс нулевой, 1 -> как в игре;
+--   RecoilMultiplier   = 0 -> отдача нулевая, 1 -> как в игре;
+--   FireRateMultiplier = 1 -> обычная скорострельность, 5 -> x5.
+-- Дополнительно масштабируем ShootAccuracy: именно от него зависит разброс
+-- прицела Rivals (MouseCrosshair), поэтому прицел показывает реальный
+-- (уменьшенный/увеличенный) разброс, который выставлен ползунком.
 -- При Exit / ResetSettings / возврате ползунков к 1 исходные значения возвращаются.
 
 local SPREAD_FIELDS = {
@@ -2823,6 +2981,21 @@ local RECOIL_FIELDS = {
 	"ShootCameraDisplacementRecoil",
 	"ShootCameraDisplacementRecoilWhileAiming"
 }
+
+local FIRE_RATE_FIELDS = {
+	"ShootCooldown",
+	"QuickShotCooldown",
+	"BurstCooldown"
+}
+
+-- Точность в Info: используется клиентским прицелом Rivals (MouseCrosshair)
+local ACCURACY_FIELD = "ShootAccuracy"
+
+-- Вложенное поле Info.InputSpammingEnabled.StartShooting (задержка серии)
+local SPAM_FIELD = "InputSpammingStartShooting"
+
+local MIN_COOLDOWN = 0.01
+local MIN_SPREAD_FACTOR = 0.001 -- при Spread = 0: ShootAccuracy = Base / 0.001 (прицел схлопывается)
 
 local WeaponState = {
 	Library = nil, -- то, что вернул require(ItemLibrary)
@@ -2843,7 +3016,14 @@ local function RestoreWeaponModifiers()
 		if Originals then
 			pcall(function()
 				for Field, Value in pairs(Originals) do
-					Info[Field] = Value
+					if Field == SPAM_FIELD then
+						local Spam = Info.InputSpammingEnabled
+						if type(Spam) == "table" then
+							Spam.StartShooting = Value
+						end
+					else
+						Info[Field] = Value
+					end
 				end
 			end)
 		end
@@ -2898,17 +3078,30 @@ local function ApplyWeaponModifiers()
 		Recoil = 1
 	end
 
+	local FireRate = tonumber(Settings.FireRateMultiplier) or 1
+	if FireRate < 1 then
+		FireRate = 1
+	elseif FireRate > 5 then
+		FireRate = 5
+	end
+
 	-- Всегда возвращаем исходные значения, затем применяем множители заново:
 	-- так значения не «перемножаются» при каждом вызове.
 	RestoreWeaponModifiers()
 
-	if Spread == 1 and Recoil == 1 then
+	if Spread == 1 and Recoil == 1 and FireRate == 1 then
 		return true
 	end
 
 	local Library = ResolveItemLibrary()
 	if not Library then
 		return false
+	end
+
+	-- Множитель ShootAccuracy: при разбросе 0 прицел полностью схлопывается
+	local SpreadFactor = Spread
+	if SpreadFactor < MIN_SPREAD_FACTOR then
+		SpreadFactor = MIN_SPREAD_FACTOR
 	end
 
 	local Ok = pcall(function()
@@ -2926,6 +3119,18 @@ local function ApplyWeaponModifiers()
 						if type(Info[Field]) == "number" then
 							Originals[Field] = Info[Field]
 						end
+					end
+					for _, Field in ipairs(FIRE_RATE_FIELDS) do
+						if type(Info[Field]) == "number" then
+							Originals[Field] = Info[Field]
+						end
+					end
+					if type(Info[ACCURACY_FIELD]) == "number" then
+						Originals[ACCURACY_FIELD] = Info[ACCURACY_FIELD]
+					end
+					local Spam = Info.InputSpammingEnabled
+					if type(Spam) == "table" and type(Spam.StartShooting) == "number" then
+						Originals[SPAM_FIELD] = Spam.StartShooting
 					end
 					WeaponState.Originals[Info] = Originals
 				end
@@ -2946,6 +3151,37 @@ local function ApplyWeaponModifiers()
 						Info[Field] = Base * Recoil
 						Any = true
 					end
+				end
+
+				for _, Field in ipairs(FIRE_RATE_FIELDS) do
+					local Base = Originals[Field]
+					if Base then
+						local Scaled = Base / FireRate
+						if Scaled < MIN_COOLDOWN then
+							Scaled = MIN_COOLDOWN
+						end
+						Info[Field] = Scaled
+						Any = true
+					end
+				end
+
+				-- Прицел Rivals (MouseCrosshair) делит разброс на ShootAccuracy:
+				-- чем меньше разброс, тем больше точность и тем меньше прицел.
+				local BaseAccuracy = Originals[ACCURACY_FIELD]
+				if BaseAccuracy and BaseAccuracy > 0 then
+					Info[ACCURACY_FIELD] = BaseAccuracy / SpreadFactor
+					Any = true
+				end
+
+				-- Автоматические очереди: ускоряем и задержку повторного ввода
+				local BaseSpam = Originals[SPAM_FIELD]
+				if BaseSpam and BaseSpam > 0 then
+					local Scaled = BaseSpam / FireRate
+					if Scaled < MIN_COOLDOWN then
+						Scaled = MIN_COOLDOWN
+					end
+					Info.InputSpammingEnabled.StartShooting = Scaled
+					Any = true
 				end
 
 				if Any then
@@ -3612,7 +3848,7 @@ local function ConnectWatcher()
 			-- ползунков: пробуем применить модификаторы разброса/отдачи.
 			if not WeaponState.Resolved then
 				local Settings = Environment.Settings
-				if (Settings.SpreadMultiplier or 1) ~= 1 or (Settings.RecoilMultiplier or 1) ~= 1 then
+				if (Settings.SpreadMultiplier or 1) ~= 1 or (Settings.RecoilMultiplier or 1) ~= 1 or (Settings.FireRateMultiplier or 1) ~= 1 then
 					pcall(ApplyWeaponModifiers)
 				end
 			end
@@ -3958,6 +4194,8 @@ local TracersColors = { Color = true }
 local BoxColors = { Color = true }
 local HeadDotColors = { Color = true }
 local HealthBarColors = { OutlineColor = true }
+local AimTargetColors = { Color = true }
+local SnaplinesColors = { Color = true }
 local CrosshairColors = { Color = true, CenterDotColor = true }
 
 local function ColorToTable(Color)
@@ -4048,7 +4286,9 @@ local function BuildSnapshot()
 				TracersSettings = CopyTable(Visuals.TracersSettings, TracersColors),
 				BoxSettings = CopyTable(Visuals.BoxSettings, BoxColors),
 				HeadDotSettings = CopyTable(Visuals.HeadDotSettings, HeadDotColors),
-				HealthBarSettings = CopyTable(Visuals.HealthBarSettings, HealthBarColors)
+				HealthBarSettings = CopyTable(Visuals.HealthBarSettings, HealthBarColors),
+				AimTargetSettings = CopyTable(Visuals.AimTargetSettings, AimTargetColors),
+				SnaplinesSettings = CopyTable(Visuals.SnaplinesSettings, SnaplinesColors)
 			},
 			Crosshair = {
 				Settings = CopyTable(Crosshair.Settings, CrosshairColors)
@@ -4091,6 +4331,8 @@ local function ApplySnapshot(Data)
 			ApplyTable(Visuals.BoxSettings, SavedVisuals.BoxSettings, BoxColors)
 			ApplyTable(Visuals.HeadDotSettings, SavedVisuals.HeadDotSettings, HeadDotColors)
 			ApplyTable(Visuals.HealthBarSettings, SavedVisuals.HealthBarSettings, HealthBarColors)
+			ApplyTable(Visuals.AimTargetSettings, SavedVisuals.AimTargetSettings, AimTargetColors)
+			ApplyTable(Visuals.SnaplinesSettings, SavedVisuals.SnaplinesSettings, SnaplinesColors)
 		end
 
 		if type(Saved.Crosshair) == "table" and type(WallHack.Crosshair) == "table" then
@@ -4728,6 +4970,16 @@ local HealthBarSettings = VisualsTab:CreateSection({
 	Side = "Right"
 })
 
+local AimTargetSettings_UI = VisualsTab:CreateSection({
+	Name = "Aim Target Highlight (цвет игрока под аимом)",
+	Side = "Right"
+})
+
+local SnaplinesSettings_UI = VisualsTab:CreateSection({
+	Name = "Snaplines (линия к цели аима)",
+	Side = "Right"
+})
+
 --// Crosshair Sections
 
 local CrosshairSettings = CrosshairTab:CreateSection({
@@ -4761,7 +5013,7 @@ if RivalsTab and Rivals then
 	})
 
 	RivalsWeaponSection = RivalsTab:CreateSection({
-		Name = "Weapon (разброс и отдача)"
+		Name = "Weapon (разброс, отдача, скорострельность)"
 	})
 
 	RivalsTargetSection = RivalsTab:CreateSection({
@@ -5433,6 +5685,91 @@ HealthBarSettings:AddColorpicker({
 	end
 }).Default = WallHack.Visuals.HealthBarSettings.OutlineColor
 
+--// Aim Target Highlight (цвет визуалов игрока, на которого наведён аимбот)
+
+if WallHack.Visuals.AimTargetSettings then
+	AimTargetSettings_UI:AddToggle({
+		Name = "Enabled",
+		Value = WallHack.Visuals.AimTargetSettings.Enabled,
+		Callback = function(New, Old)
+			if WallHack.Visuals.AimTargetSettings then
+				WallHack.Visuals.AimTargetSettings.Enabled = New
+			end
+		end
+	}).Default = WallHack.Visuals.AimTargetSettings.Enabled
+
+	AimTargetSettings_UI:AddColorpicker({
+		Name = "Target Color",
+		Value = WallHack.Visuals.AimTargetSettings.Color,
+		Callback = function(New, Old)
+			if WallHack.Visuals.AimTargetSettings then
+				WallHack.Visuals.AimTargetSettings.Color = New
+			end
+		end
+	}).Default = WallHack.Visuals.AimTargetSettings.Color
+end
+
+--// Snaplines (линия к игроку, на которого наведён Silent Aim / Aimbot)
+
+if WallHack.Visuals.SnaplinesSettings then
+	SnaplinesSettings_UI:AddToggle({
+		Name = "Enabled",
+		Value = WallHack.Visuals.SnaplinesSettings.Enabled,
+		Callback = function(New, Old)
+			if WallHack.Visuals.SnaplinesSettings then
+				WallHack.Visuals.SnaplinesSettings.Enabled = New
+			end
+		end
+	}).Default = WallHack.Visuals.SnaplinesSettings.Enabled
+
+	SnaplinesSettings_UI:AddColorpicker({
+		Name = "Color",
+		Value = WallHack.Visuals.SnaplinesSettings.Color,
+		Callback = function(New, Old)
+			if WallHack.Visuals.SnaplinesSettings then
+				WallHack.Visuals.SnaplinesSettings.Color = New
+			end
+		end
+	}).Default = WallHack.Visuals.SnaplinesSettings.Color
+
+	SnaplinesSettings_UI:AddSlider({
+		Name = "Transparency",
+		Value = WallHack.Visuals.SnaplinesSettings.Transparency,
+		Callback = function(New, Old)
+			if WallHack.Visuals.SnaplinesSettings then
+				WallHack.Visuals.SnaplinesSettings.Transparency = New
+			end
+		end,
+		Min = 0,
+		Max = 1,
+		Decimals = 2
+	}).Default = WallHack.Visuals.SnaplinesSettings.Transparency
+
+	SnaplinesSettings_UI:AddSlider({
+		Name = "Thickness",
+		Value = WallHack.Visuals.SnaplinesSettings.Thickness,
+		Callback = function(New, Old)
+			if WallHack.Visuals.SnaplinesSettings then
+				WallHack.Visuals.SnaplinesSettings.Thickness = New
+			end
+		end,
+		Min = 1,
+		Max = 5
+	}).Default = WallHack.Visuals.SnaplinesSettings.Thickness
+
+	SnaplinesSettings_UI:AddDropdown({
+		Name = "Start From",
+		Value = TracersType[WallHack.Visuals.SnaplinesSettings.Type],
+		Callback = function(New, Old)
+			if WallHack.Visuals.SnaplinesSettings then
+				WallHack.Visuals.SnaplinesSettings.Type = tablefind(TracersType, New)
+			end
+		end,
+		List = TracersType,
+		Nothing = "Bottom"
+	}).Default = TracersType[WallHack.Visuals.SnaplinesSettings.Type]
+end
+
 --// Crosshair Settings
 
 CrosshairSettings:AddToggle({
@@ -5676,6 +6013,19 @@ if Rivals and RivalsWallPenSection and RivalsTargetSection and RivalsWeaponSecti
 		Max = 1,
 		Decimals = 1 -- 0 нельзя: в UI-библиотеке баг (tostring(nil) -> 'nil' -> %0.nilf)
 	}).Default = Rivals.Settings.RecoilMultiplier
+
+	-- Скорострельность: 1 = как в игре, 5 = стрелять в 5 раз быстрее
+	RivalsWeaponSection:AddSlider({
+		Name = "Fire Rate Multiplier (скорострельность: 1 = обычная, 5 = x5)",
+		Value = Rivals.Settings.FireRateMultiplier or 1,
+		Callback = function(New, Old)
+			Rivals.Settings.FireRateMultiplier = New
+			SyncRivals()
+		end,
+		Min = 1,
+		Max = 5,
+		Decimals = 1 -- 0 нельзя: в UI-библиотеке баг (tostring(nil) -> 'nil' -> %0.nilf)
+	}).Default = Rivals.Settings.FireRateMultiplier or 1
 end
 
 --// Configs UI
