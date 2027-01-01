@@ -557,16 +557,19 @@ local function GetGuiParent()
 	return nil
 end
 
+local function ReparentGui(Gui, Parent)
+	Gui.Parent = Parent
+end
+
 local function EnsureFOVWidgets()
 	if FOVWidgets and FOVWidgets.Gui then
-		pcall(function()
-			if not FOVWidgets.Gui.Parent then
-				local Parent = GetGuiParent()
-				if Parent then
-					FOVWidgets.Gui.Parent = Parent
-				end
+		-- Быстрый путь: в 99.9% кадров GUI уже на месте, без pcall-замыкания
+		if not FOVWidgets.Gui.Parent then
+			local Parent = GetGuiParent()
+			if Parent then
+				pcall(ReparentGui, FOVWidgets.Gui, Parent)
 			end
-		end)
+		end
 		return FOVWidgets
 	end
 
@@ -618,60 +621,135 @@ local function EnsureFOVWidgets()
 	return FOVWidgets
 end
 
+-- Кэш последних записанных значений кружка FOV: свойства пишутся только при изменении
+local FOVCache = {
+	Visible = false,
+	PX = 0, PY = 0,
+	Radius = 0,
+	Color = nil,
+	BgAlpha = nil,
+	StrokeEnabled = false,
+	StrokeColor = nil,
+	StrokeThick = 0,
+	StrokeAlpha = nil
+}
+
 local function UpdateFOVCircle(MousePosition)
 	local FOV = Environment.FOVSettings
-	local Widgets = EnsureFOVWidgets()
+	local Active = Environment.Settings.Enabled and FOV.Enabled and FOV.Visible
+
+	-- Кружок выключен и уже скрыт: ничего не создаём и не трогаем GUI
+	if not Active and not FOVCache.Visible then
+		return
+	end
+
+	local Widgets = FOVWidgets
+	if not Widgets or not Widgets.Frame then
+		Widgets = EnsureFOVWidgets()
+	end
 	if not Widgets or not Widgets.Frame then
 		return
 	end
 
 	local Frame, Stroke = Widgets.Frame, Widgets.Stroke
 
-	if Environment.Settings.Enabled and FOV.Enabled and FOV.Visible then
+	if Active then
 		local Radius = math.max(FOV.Amount or 150, 1)
 		local Color = Environment.Locked and FOV.LockedColor or FOV.Color
 		local Transparency = type(FOV.Transparency) == "number" and math.clamp(FOV.Transparency, 0, 1) or 0.5
 		local Alpha = 1 - Transparency -- 1 = видно, 0 = прозрачно
 
-		Frame.Position = UDim2.fromOffset(MousePosition.X, MousePosition.Y)
-		Frame.Size = UDim2.fromOffset(Radius * 2, Radius * 2)
-		Frame.BackgroundColor3 = Color
-
-		if FOV.Filled then
-			Frame.BackgroundTransparency = Alpha
-			Stroke.Enabled = false
-		else
-			Frame.BackgroundTransparency = 1
-			Stroke.Enabled = true
-			Stroke.Color = Color
-			Stroke.Thickness = math.max(FOV.Thickness or 1, 1)
-			Stroke.Transparency = Alpha
+		if FOVCache.PX ~= MousePosition.X or FOVCache.PY ~= MousePosition.Y then
+			FOVCache.PX, FOVCache.PY = MousePosition.X, MousePosition.Y
+			Frame.Position = UDim2.fromOffset(MousePosition.X, MousePosition.Y)
+		end
+		if FOVCache.Radius ~= Radius then
+			FOVCache.Radius = Radius
+			Frame.Size = UDim2.fromOffset(Radius * 2, Radius * 2)
+		end
+		if FOVCache.Color ~= Color then
+			FOVCache.Color = Color
+			Frame.BackgroundColor3 = Color
 		end
 
-		Frame.Visible = true
+		if FOV.Filled then
+			if FOVCache.BgAlpha ~= Alpha then
+				FOVCache.BgAlpha = Alpha
+				Frame.BackgroundTransparency = Alpha
+			end
+			if FOVCache.StrokeEnabled ~= false then
+				FOVCache.StrokeEnabled = false
+				Stroke.Enabled = false
+			end
+		else
+			if FOVCache.BgAlpha ~= 1 then
+				FOVCache.BgAlpha = 1
+				Frame.BackgroundTransparency = 1
+			end
+			if FOVCache.StrokeEnabled ~= true then
+				FOVCache.StrokeEnabled = true
+				Stroke.Enabled = true
+			end
+			if FOVCache.StrokeColor ~= Color then
+				FOVCache.StrokeColor = Color
+				Stroke.Color = Color
+			end
+			local Thick = math.max(FOV.Thickness or 1, 1)
+			if FOVCache.StrokeThick ~= Thick then
+				FOVCache.StrokeThick = Thick
+				Stroke.Thickness = Thick
+			end
+			if FOVCache.StrokeAlpha ~= Alpha then
+				FOVCache.StrokeAlpha = Alpha
+				Stroke.Transparency = Alpha
+			end
+		end
+
+		if FOVCache.Visible ~= true then
+			FOVCache.Visible = true
+			Frame.Visible = true
+		end
 	else
-		Frame.Visible = false
+		if FOVCache.Visible ~= false then
+			FOVCache.Visible = false
+			Frame.Visible = false
+		end
 	end
 end
 
 --// Frame
 
 local function OnRenderStepped(DeltaTime)
-	local MousePosition = GetAimPosition()
+	local Settings = Environment.Settings
+	local Aiming = Settings.Enabled and Running
+
+	local FOV = Environment.FOVSettings
+	local FOVActive = Settings.Enabled and FOV.Enabled and FOV.Visible
+
+	-- Позицию мыши запрашиваем только когда она реально нужна
+	-- (аим или видимый кружок FOV), а не каждый кадр впустую
+	local MousePosition = nil
+	if Aiming or FOVActive then
+		MousePosition = GetAimPosition()
+	end
 
 	-- Аимбот выключен или триггер отпущен - снимаем лок немедленно
-	if not (Environment.Settings.Enabled and Running) then
+	if not Aiming then
 		if Environment.Locked then
 			CancelLock()
 		end
-		UpdateFOVCircle(MousePosition)
+		if FOVActive or FOVCache.Visible then
+			UpdateFOVCircle(MousePosition)
+		end
 		return
 	end
 
 	local Camera = GetCamera()
 	if not Camera then
 		CancelLock()
-		UpdateFOVCircle(MousePosition)
+		if FOVActive or FOVCache.Visible then
+			UpdateFOVCircle(MousePosition)
+		end
 		return
 	end
 
@@ -699,7 +777,9 @@ local function OnRenderStepped(DeltaTime)
 		CancelLock()
 	end
 
-	UpdateFOVCircle(MousePosition)
+	if FOVActive or FOVCache.Visible then
+		UpdateFOVCircle(MousePosition)
+	end
 end
 
 --// Input
@@ -838,6 +918,11 @@ function Environment.Functions:Exit()
 		end
 	end)
 	FOVWidgets = nil
+	FOVCache.Visible = false
+	FOVCache.Color = nil
+	FOVCache.StrokeColor = nil
+	FOVCache.BgAlpha = nil
+	FOVCache.StrokeAlpha = nil
 	Environment.FOVCircle.Frame = nil
 	Environment.FOVCircle.Gui = nil
 	Environment.FOVCircle.Removed = true
@@ -896,6 +981,15 @@ MaDjugaHookModules.WallHack = [===[
 	Drawing у него не рендерится или отсутствует.
 
 	Шкала прозрачности как в старом UI: 1 = полностью видно, 0 = невидимо.
+
+	Оптимизация (v8):
+	- игроки ищутся за O(1) по словарю (без линейного перебора WrappedPlayers);
+	- проекции WorldToViewportPoint считаются один раз на игрока за кадр
+	  и переиспользуются для ESP / трейсера / бокса / точки на голове / полоски здоровья;
+	- каждое свойство GUI-объекта пишется только при реальном изменении значения (кэш);
+	- шрифт, позиция мыши и размер вьюпорта берутся один раз за кадр;
+	- в горячем цикле нет новых замыканий и таблиц;
+	- при выключенном Wall Hack / выключенных визуалах кадр не тратит время на проекции.
 
 ]]
 
@@ -1042,20 +1136,44 @@ local function ToAlpha(Value)
 	return 1 - Value
 end
 
+local FontCache = {}
+
+local function GetFontEnum(Key)
+	return Enum.Font[Key]
+end
+
 local function ResolveFont(FontName)
+	if type(FontName) ~= "string" then
+		FontName = "UI"
+	end
+
+	local Cached = FontCache[FontName]
+	if Cached ~= nil then
+		if Cached == false then
+			return nil
+		end
+		return Cached
+	end
+
 	local Key = FONT_NAMES[FontName] or FontName
 	if type(Key) ~= "string" then
 		Key = "GothamMedium"
 	end
+
+	local Font = nil
 	if Enum and Enum.Font then
-		local Ok, Font = pcall(function()
-			return Enum.Font[Key]
-		end)
-		if Ok and Font then
-			return Font
+		local Ok, Result = pcall(GetFontEnum, Key)
+		if Ok and Result then
+			Font = Result
 		end
 	end
-	return nil
+
+	if Font then
+		FontCache[FontName] = Font
+	else
+		FontCache[FontName] = false
+	end
+	return Font
 end
 
 local function GetCamera()
@@ -1066,20 +1184,26 @@ local function GetCamera()
 	return Camera
 end
 
+-- Камера берётся один раз за кадр (в OnRender), а не на каждую проекцию
+local FrameCamera = nil
+
 local function GetViewportSize()
-	local Cam = GetCamera()
+	local Cam = FrameCamera or GetCamera()
 	if Cam and Cam.ViewportSize then
 		return Cam.ViewportSize
 	end
 	return Vector2new(1920, 1080)
 end
 
-local WorldToViewportPoint = function(...)
-	local Cam = GetCamera()
+local function WorldToViewportPoint(Position)
+	local Cam = FrameCamera
 	if not Cam then
-		return Vector3new(0, 0, -1), false
+		Cam = GetCamera()
+		if not Cam then
+			return Vector3new(0, 0, -1), false
+		end
 	end
-	return Cam:WorldToViewportPoint(...)
+	return Cam:WorldToViewportPoint(Position)
 end
 
 local function GetGuiParent()
@@ -1102,16 +1226,18 @@ local function GetGuiParent()
 	return nil
 end
 
+local function SetParent(Object, Parent)
+	Object.Parent = Parent
+end
+
 local function EnsureGui()
 	if Gui then
-		pcall(function()
-			if not Gui.Parent then
-				local Parent = GetGuiParent()
-				if Parent then
-					Gui.Parent = Parent
-				end
+		if not Gui.Parent then
+			local Parent = GetGuiParent()
+			if Parent then
+				pcall(SetParent, Gui, Parent)
 			end
-		end)
+		end
 		return Gui
 	end
 
@@ -1198,7 +1324,34 @@ local function NewCircleFrame(Parent, Name)
 	return Frame, Stroke
 end
 
-local function SetLine(Frame, FromX, FromY, ToX, ToY, Thickness, Color, Transparency)
+-- Кэширующая запись свойств: пишем в Instance только когда значение изменилось
+local function WriteProp(Object, Property, Cache, Key, Value)
+	if Cache[Key] == Value then
+		return
+	end
+	Cache[Key] = Value
+	Object[Property] = Value
+end
+
+local function WriteOffset(Object, Property, Cache, KeyX, KeyY, X, Y)
+	if Cache[KeyX] == X and Cache[KeyY] == Y then
+		return
+	end
+	Cache[KeyX] = X
+	Cache[KeyY] = Y
+	Object[Property] = UDim2fromOffset(X, Y)
+end
+
+local function HideLine(Frame, Cache)
+	if Cache.Visible ~= false then
+		Cache.Visible = false
+		if Frame then
+			Frame.Visible = false
+		end
+	end
+end
+
+local function SetLine(Frame, FromX, FromY, ToX, ToY, Thickness, Color, Transparency, Cache)
 	if not Frame then
 		return
 	end
@@ -1206,15 +1359,38 @@ local function SetLine(Frame, FromX, FromY, ToX, ToY, Thickness, Color, Transpar
 	local DX, DY = ToX - FromX, ToY - FromY
 	local Length = mathsqrt(DX * DX + DY * DY)
 	if Length < 0.5 then
-		Frame.Visible = false
+		if Cache then
+			HideLine(Frame, Cache)
+		else
+			Frame.Visible = false
+		end
 		return
 	end
 
-	Frame.Size = UDim2fromOffset(Length, mathmax(Thickness or 1, 1))
+	local Thick = mathmax(Thickness or 1, 1)
+	local Alpha = ToAlpha(Transparency)
+
+	if Cache then
+		if Cache.Visible == true
+			and Cache.FromX == FromX and Cache.FromY == FromY
+			and Cache.ToX == ToX and Cache.ToY == ToY
+			and Cache.Thickness == Thick
+			and Cache.Color == Color
+			and Cache.Alpha == Alpha then
+			return
+		end
+		Cache.Visible = true
+		Cache.FromX, Cache.FromY, Cache.ToX, Cache.ToY = FromX, FromY, ToX, ToY
+		Cache.Thickness = Thick
+		Cache.Color = Color
+		Cache.Alpha = Alpha
+	end
+
+	Frame.Size = UDim2fromOffset(Length, Thick)
 	Frame.Position = UDim2fromOffset((FromX + ToX) / 2, (FromY + ToY) / 2)
 	Frame.Rotation = mathdeg(mathatan2(DY, DX))
 	Frame.BackgroundColor3 = Color
-	Frame.BackgroundTransparency = ToAlpha(Transparency)
+	Frame.BackgroundTransparency = Alpha
 	Frame.Visible = true
 end
 
@@ -1228,24 +1404,40 @@ end
 
 --// Players
 
+-- O(1) поиск обёрнутого игрока: словарь по объекту Player + запасной по имени
+local PlayerTablesByPlayer = {}
+local PlayerTablesByName = {}
+
 local function GetPlayerTable(Player)
-	for _, v in next, Environment.WrappedPlayers do
-		if v.Player == Player or v.Name == Player.Name then
-			return v
-		end
+	if not Player then
+		return nil
 	end
+
+	local Value = PlayerTablesByPlayer[Player]
+	if Value then
+		return Value
+	end
+
+	local Name = Player.Name
+	if Name then
+		return PlayerTablesByName[Name]
+	end
+
+	return nil
 end
 
-local function DetectRig(Character)
+local function GetRigType(Humanoid)
+	return Humanoid.RigType
+end
+
+local function DetectRig(Character, Humanoid)
 	if not Character then
 		return nil
 	end
 
-	local Humanoid = Character:FindFirstChildOfClass("Humanoid")
+	Humanoid = Humanoid or Character:FindFirstChildOfClass("Humanoid")
 	if Humanoid then
-		local OkRig, RigType = pcall(function()
-			return Humanoid.RigType
-		end)
+		local OkRig, RigType = pcall(GetRigType, Humanoid)
 		local RigEnum = Enum and Enum.HumanoidRigType
 		if OkRig and RigEnum then
 			if RigType == RigEnum.R6 then
@@ -1322,7 +1514,7 @@ local function EnsureESP(PlayerTable, Player, Parent)
 		Label.Parent = Parent
 
 		local Stroke = AddStroke(Label)
-		return { Label = Label, Stroke = Stroke, Visible = false, Text = "" }
+		return { Label = Label, Stroke = Stroke, Visible = false, Text = "", Cache = {} }
 	end)
 
 	if Ok and Result then
@@ -1337,7 +1529,7 @@ local function EnsureTracer(PlayerTable, Player, Parent)
 
 	local Ok, Frame = pcall(NewLineFrame, Parent, "MaDjugaHook_Tracer_" .. tostring(Player.Name))
 	if Ok and Frame then
-		PlayerTable.Tracer = { Frame = Frame }
+		PlayerTable.Tracer = { Frame = Frame, Cache = { Visible = false } }
 	end
 end
 
@@ -1360,7 +1552,7 @@ local function EnsureBox(PlayerTable, Player, Parent)
 		Frame.Parent = Parent
 
 		local Stroke = AddStroke(Frame)
-		return { Frame = Frame, Stroke = Stroke }
+		return { Frame = Frame, Stroke = Stroke, Cache = { Visible = false } }
 	end)
 
 	if Ok and Result then
@@ -1376,7 +1568,7 @@ local function EnsureHeadDot(PlayerTable, Player, Parent)
 	local Ok, Frame, Stroke = pcall(NewCircleFrame, Parent, "MaDjugaHook_HeadDot_" .. tostring(Player.Name))
 	if Ok and Frame then
 		Frame.ZIndex = 5
-		PlayerTable.HeadDot = { Frame = Frame, Stroke = Stroke }
+		PlayerTable.HeadDot = { Frame = Frame, Stroke = Stroke, Cache = { Visible = false } }
 	end
 end
 
@@ -1410,13 +1602,14 @@ local function EnsureHealthBar(PlayerTable, Player, Parent)
 		Main.ZIndex = 2
 		Main.Parent = Parent
 
-		return { Outline = Outline, OutlineStroke = OutlineStroke, Main = Main }
+		return { Outline = Outline, OutlineStroke = OutlineStroke, Main = Main, Cache = { OVisible = false, MVisible = false } }
 	end)
 
 	if Ok and Result then
 		PlayerTable.HealthBar.Outline = Result.Outline
 		PlayerTable.HealthBar.OutlineStroke = Result.OutlineStroke
 		PlayerTable.HealthBar.Main = Result.Main
+		PlayerTable.HealthBar.Cache = Result.Cache
 	end
 end
 
@@ -1465,11 +1658,144 @@ local function DestroyPlayerWidgets(PlayerTable)
 	end
 end
 
+--// Frame projection cache
+
+-- Один общий кэш на кадр (игроки обновляются последовательно, без рекурсии).
+-- Одна и та же точка проецируется WorldToViewportPoint один раз на игрока
+-- и переиспользуется ESP / трейсером / боксом / точкой на голове / полоской здоровья.
+local Geo = {
+	HeadVec = nil, HeadOn = false,
+	HeadTopVec = nil,
+	DotTopVec = nil, DotBottomVec = nil,
+	HRPVec = nil, HRPOn = false,
+	FeetVec = nil,
+	TracerEndVec = nil, TracerEndOn = false,
+	TracerLegsVec = nil,
+	BoundsIncrease = nil,
+	BoundsMinX = nil, BoundsMinY = nil, BoundsMaxX = nil, BoundsMaxY = nil,
+	MouseVec = nil,
+	Viewport = nil,
+	LocalRootChecked = false,
+	LocalRootPos = nil
+}
+
+local function ResetGeo()
+	Geo.HeadVec = nil
+	Geo.HeadOn = false
+	Geo.HeadTopVec = nil
+	Geo.DotTopVec = nil
+	Geo.DotBottomVec = nil
+	Geo.HRPVec = nil
+	Geo.HRPOn = false
+	Geo.FeetVec = nil
+	Geo.TracerEndVec = nil
+	Geo.TracerEndOn = false
+	Geo.TracerLegsVec = nil
+	Geo.BoundsIncrease = nil
+	Geo.BoundsMinX = nil
+	Geo.MouseVec = nil
+	Geo.Viewport = nil
+	Geo.LocalRootChecked = false
+	Geo.LocalRootPos = nil
+end
+
+local function GeoHead(Head)
+	if not Geo.HeadVec then
+		local Vec, On = WorldToViewportPoint(Head.Position)
+		Geo.HeadVec, Geo.HeadOn = Vec, On
+	end
+	return Geo.HeadVec, Geo.HeadOn
+end
+
+local function GeoHeadTop(Head)
+	if not Geo.HeadTopVec then
+		Geo.HeadTopVec = WorldToViewportPoint(Head.Position + Vector3new(0, 0.5, 0))
+	end
+	return Geo.HeadTopVec
+end
+
+local function GeoDotTop(Head)
+	if not Geo.DotTopVec then
+		Geo.DotTopVec = WorldToViewportPoint((Head.CFrame * CFramenew(0, Head.Size.Y / 2, 0)).Position)
+	end
+	return Geo.DotTopVec
+end
+
+local function GeoDotBottom(Head)
+	if not Geo.DotBottomVec then
+		Geo.DotBottomVec = WorldToViewportPoint((Head.CFrame * CFramenew(0, -Head.Size.Y / 2, 0)).Position)
+	end
+	return Geo.DotBottomVec
+end
+
+local function GeoHRP(HRP)
+	if not Geo.HRPVec then
+		local Vec, On = WorldToViewportPoint(HRP.Position)
+		Geo.HRPVec, Geo.HRPOn = Vec, On
+	end
+	return Geo.HRPVec, Geo.HRPOn
+end
+
+local function GeoFeet(HRP)
+	if not Geo.FeetVec then
+		Geo.FeetVec = WorldToViewportPoint(HRP.Position - Vector3new(0, 3, 0))
+	end
+	return Geo.FeetVec
+end
+
+local function GeoTracerEnd(HRP)
+	if not Geo.TracerEndVec then
+		local Vec, On = WorldToViewportPoint((HRP.CFrame * CFramenew(0, -HRP.Size.Y - 0.5, 0)).Position)
+		Geo.TracerEndVec, Geo.TracerEndOn = Vec, On
+	end
+	return Geo.TracerEndVec, Geo.TracerEndOn
+end
+
+local function GeoTracerLegs(HRP)
+	if not Geo.TracerLegsVec then
+		Geo.TracerLegsVec = WorldToViewportPoint(HRP.Position - Vector3new(0, 1.5, 0))
+	end
+	return Geo.TracerLegsVec
+end
+
+local function GeoViewport()
+	local V = Geo.Viewport
+	if not V then
+		V = GetViewportSize()
+		Geo.Viewport = V
+	end
+	return V
+end
+
+local function GeoMouse()
+	local M = Geo.MouseVec
+	if not M then
+		M = UserInputService:GetMouseLocation()
+		Geo.MouseVec = M
+	end
+	return M
+end
+
+local function GeoLocalRootPos()
+	if not Geo.LocalRootChecked then
+		Geo.LocalRootChecked = true
+		local LocalCharacter = LocalPlayer.Character
+		local LocalRoot = LocalCharacter and LocalCharacter:FindFirstChild("HumanoidRootPart")
+		Geo.LocalRootPos = LocalRoot and LocalRoot.Position or nil
+	end
+	return Geo.LocalRootPos
+end
+
 --// Bounds
 
 local function GetBoxBounds(HRP, Head, Increase)
+	local Inc = Increase or 1
+	if Geo.BoundsIncrease == Inc and Geo.BoundsMinX then
+		return Geo.BoundsMinX, Geo.BoundsMinY, Geo.BoundsMaxX, Geo.BoundsMaxY
+	end
+
 	local CF = HRP.CFrame
-	local Size = HRP.Size * (Increase or 1)
+	local Size = HRP.Size * Inc
 	if Size.X < 0.1 then
 		Size = Vector3new(2, 2, 1)
 	end
@@ -1478,8 +1804,8 @@ local function GetBoxBounds(HRP, Head, Increase)
 	local P2 = WorldToViewportPoint((CF * CFramenew(-Size.X, Size.Y, 0)).Position)
 	local P3 = WorldToViewportPoint((CF * CFramenew(Size.X, -Size.Y, 0)).Position)
 	local P4 = WorldToViewportPoint((CF * CFramenew(-Size.X, -Size.Y, 0)).Position)
-	local HeadTop = WorldToViewportPoint(Head.Position + Vector3new(0, 0.5, 0))
-	local Feet = WorldToViewportPoint(HRP.Position - Vector3new(0, 3, 0))
+	local HeadTop = GeoHeadTop(Head)
+	local Feet = GeoFeet(HRP)
 
 	local MinX = mathmin(P1.X, P2.X, P3.X, P4.X)
 	local MaxX = mathmax(P1.X, P2.X, P3.X, P4.X)
@@ -1494,10 +1820,22 @@ local function GetBoxBounds(HRP, Head, Increase)
 		MaxY = MinY + 6
 	end
 
+	Geo.BoundsIncrease = Inc
+	Geo.BoundsMinX, Geo.BoundsMinY, Geo.BoundsMaxX, Geo.BoundsMaxY = MinX, MinY, MaxX, MaxY
 	return MinX, MinY, MaxX, MaxY
 end
 
 --// Visual updates
+
+local function HideESP(ESP)
+	if ESP and (ESP.Visible or ESP.Cache.Vis ~= false) then
+		ESP.Visible = false
+		ESP.Cache.Vis = false
+		if ESP.Label then
+			ESP.Label.Visible = false
+		end
+	end
+end
 
 local function UpdateESP(PlayerTable, Player, Character, Humanoid, Head, HRP)
 	local ESP = PlayerTable.ESP
@@ -1505,62 +1843,55 @@ local function UpdateESP(PlayerTable, Player, Character, Humanoid, Head, HRP)
 		return
 	end
 
+	local Cache = ESP.Cache
 	local ESPSettings = Environment.Visuals.ESPSettings
 	if not (Environment.Settings.Enabled and ESPSettings.Enabled) then
-		ESP.Label.Visible = false
-		ESP.Visible = false
+		HideESP(ESP)
 		return
 	end
 
-	local Vector, OnScreen = WorldToViewportPoint(Head.Position)
+	local Vector, OnScreen = GeoHead(Head)
 	if not OnScreen or not (PlayerTable.Checks.Alive and PlayerTable.Checks.Team) then
-		ESP.Label.Visible = false
-		ESP.Visible = false
+		HideESP(ESP)
 		return
 	end
 
-	local LocalCharacter = LocalPlayer.Character
-	local LocalRoot = LocalCharacter and LocalCharacter:FindFirstChild("HumanoidRootPart")
+	local LocalRootPos = GeoLocalRootPos()
 	local Distance = 0
-	if LocalRoot then
-		Distance = mathfloor((HRP.Position - LocalRoot.Position).Magnitude)
+	if LocalRootPos then
+		Distance = mathfloor((HRP.Position - LocalRootPos).Magnitude)
 	end
 
 	local DisplayName = Player.DisplayName or Player.Name
 	local Tool = Character:FindFirstChildOfClass("Tool")
-	local Parts = {
-		Health = "(" .. tostring(mathfloor(Humanoid.Health)) .. ")",
-		Distance = "[" .. tostring(Distance) .. "]",
-		Name = DisplayName == Player.Name and Player.Name or (DisplayName .. " {" .. Player.Name .. "}")
-	}
 
 	local Content = ""
 	if ESPSettings.DisplayName then
-		Content = Parts.Name .. Content
+		Content = DisplayName == Player.Name and Player.Name or (DisplayName .. " {" .. Player.Name .. "}")
 	end
 	if ESPSettings.DisplayHealth then
-		Content = Parts.Health .. (ESPSettings.DisplayName and " " or "") .. Content
+		Content = "(" .. tostring(mathfloor(Humanoid.Health)) .. ")" .. (ESPSettings.DisplayName and " " or "") .. Content
 	end
 	if ESPSettings.DisplayDistance then
-		Content = Content .. " " .. Parts.Distance
+		Content = Content .. " [" .. tostring(Distance) .. "]"
 	end
 
 	local Text = (Tool and "[" .. Tool.Name .. "]\n" or "") .. Content
 	local Label = ESP.Label
 
-	Label.Text = Text
-	Label.TextColor3 = ESPSettings.TextColor
-	Label.TextSize = ESPSettings.TextSize or 14
-	Label.TextTransparency = ToAlpha(ESPSettings.TextTransparency)
-	Label.Font = ResolveFont(ESPSettings.TextFont) or Label.Font
-	Label.Position = UDim2fromOffset(Vector.X, Vector.Y - (ESPSettings.Offset or 0) - (Tool and 10 or 0))
-	Label.Visible = true
+	WriteProp(Label, "Text", Cache, "Text", Text)
+	WriteProp(Label, "TextColor3", Cache, "TextColor", ESPSettings.TextColor)
+	WriteProp(Label, "TextSize", Cache, "TextSize", ESPSettings.TextSize or 14)
+	WriteProp(Label, "TextTransparency", Cache, "TextAlpha", ToAlpha(ESPSettings.TextTransparency))
+	WriteProp(Label, "Font", Cache, "Font", ResolveFont(ESPSettings.TextFont) or Label.Font)
+	WriteOffset(Label, "Position", Cache, "PX", "PY", Vector.X, Vector.Y - (ESPSettings.Offset or 0) - (Tool and 10 or 0))
+	WriteProp(Label, "Visible", Cache, "Vis", true)
 
 	if ESP.Stroke then
-		ESP.Stroke.Enabled = ESPSettings.Outline and true or false
-		ESP.Stroke.Color = ESPSettings.OutlineColor
-		ESP.Stroke.Thickness = 1
-		ESP.Stroke.Transparency = ToAlpha(ESPSettings.TextTransparency)
+		WriteProp(ESP.Stroke, "Enabled", Cache, "SEnabled", ESPSettings.Outline and true or false)
+		WriteProp(ESP.Stroke, "Color", Cache, "SColor", ESPSettings.OutlineColor)
+		WriteProp(ESP.Stroke, "Thickness", Cache, "SThick", 1)
+		WriteProp(ESP.Stroke, "Transparency", Cache, "SAlpha", ToAlpha(ESPSettings.TextTransparency))
 	end
 
 	ESP.Visible = true
@@ -1573,44 +1904,53 @@ local function UpdateTracer(PlayerTable, Head, HRP)
 		return
 	end
 
+	local Cache = Tracer.Cache
 	local TS = Environment.Visuals.TracersSettings
 	if not (Environment.Settings.Enabled and TS.Enabled) or not (PlayerTable.Checks.Alive and PlayerTable.Checks.Team) then
-		Tracer.Frame.Visible = false
+		HideLine(Tracer.Frame, Cache)
 		return
 	end
 
-	local _3DVector, OnScreen = WorldToViewportPoint((HRP.CFrame * CFramenew(0, -HRP.Size.Y - 0.5, 0)).Position)
+	local EndVec, OnScreen = GeoTracerEnd(HRP)
 	if not OnScreen then
-		Tracer.Frame.Visible = false
+		HideLine(Tracer.Frame, Cache)
 		return
 	end
-
-	local _2DVector = WorldToViewportPoint(HRP.Position)
-	local HeadOffset = WorldToViewportPoint(Head.Position + Vector3new(0, 0.5, 0))
-	local LegsOffset = WorldToViewportPoint(HRP.Position - Vector3new(0, 1.5, 0))
 
 	local ToX, ToY
 	if Environment.Visuals.BoxSettings.Type == 1 then
-		ToX, ToY = _3DVector.X, _3DVector.Y
+		ToX, ToY = EndVec.X, EndVec.Y
 	else
-		ToX = _2DVector.X
-		ToY = _2DVector.Y - (HeadOffset.Y - LegsOffset.Y) * 0.75
+		local CenterVec = GeoHRP(HRP)
+		local HeadOffset = GeoHeadTop(Head)
+		local LegsOffset = GeoTracerLegs(HRP)
+		ToX = CenterVec.X
+		ToY = CenterVec.Y - (HeadOffset.Y - LegsOffset.Y) * 0.75
 	end
 
-	local Viewport = GetViewportSize()
+	local Viewport = GeoViewport()
 	local FromX, FromY
 	if TS.Type == 1 then
 		FromX, FromY = Viewport.X / 2, Viewport.Y
 	elseif TS.Type == 2 then
 		FromX, FromY = Viewport.X / 2, Viewport.Y / 2
 	elseif TS.Type == 3 then
-		local Mouse = UserInputService:GetMouseLocation()
+		local Mouse = GeoMouse()
 		FromX, FromY = Mouse.X, Mouse.Y
 	else
 		FromX, FromY = Viewport.X / 2, Viewport.Y
 	end
 
-	SetLine(Tracer.Frame, FromX, FromY, ToX, ToY, TS.Thickness, TS.Color, TS.Transparency)
+	SetLine(Tracer.Frame, FromX, FromY, ToX, ToY, TS.Thickness, TS.Color, TS.Transparency, Cache)
+end
+
+local function HideBox(Box)
+	if Box and Box.Cache and Box.Cache.Visible ~= false then
+		Box.Cache.Visible = false
+		if Box.Frame then
+			Box.Frame.Visible = false
+		end
+	end
 end
 
 local function UpdateBox(PlayerTable, Head, HRP)
@@ -1619,32 +1959,42 @@ local function UpdateBox(PlayerTable, Head, HRP)
 		return
 	end
 
+	local Cache = Box.Cache
 	local BS = Environment.Visuals.BoxSettings
 	if not (Environment.Settings.Enabled and BS.Enabled) or not (PlayerTable.Checks.Alive and PlayerTable.Checks.Team) then
-		Box.Frame.Visible = false
+		HideBox(Box)
 		return
 	end
 
-	local _, OnScreen = WorldToViewportPoint(HRP.Position)
+	local _, OnScreen = GeoHRP(HRP)
 	if not OnScreen then
-		Box.Frame.Visible = false
+		HideBox(Box)
 		return
 	end
 
 	local MinX, MinY, MaxX, MaxY = GetBoxBounds(HRP, Head, BS.Increase)
 	local Frame = Box.Frame
 
-	Frame.Position = UDim2fromOffset(MinX, MinY)
-	Frame.Size = UDim2fromOffset(MaxX - MinX, MaxY - MinY)
-	Frame.BackgroundColor3 = BS.Color
-	Frame.BackgroundTransparency = BS.Filled and ToAlpha(BS.Transparency) or 1
-	Frame.Visible = true
+	WriteOffset(Frame, "Position", Cache, "PX", "PY", MinX, MinY)
+	WriteOffset(Frame, "Size", Cache, "SX", "SY", MaxX - MinX, MaxY - MinY)
+	WriteProp(Frame, "BackgroundColor3", Cache, "BgColor", BS.Color)
+	WriteProp(Frame, "BackgroundTransparency", Cache, "BgAlpha", BS.Filled and ToAlpha(BS.Transparency) or 1)
+	WriteProp(Frame, "Visible", Cache, "Visible", true)
 
 	if Box.Stroke then
-		Box.Stroke.Enabled = not BS.Filled
-		Box.Stroke.Color = BS.Color
-		Box.Stroke.Thickness = mathmax(BS.Thickness or 1, 1)
-		Box.Stroke.Transparency = ToAlpha(BS.Transparency)
+		WriteProp(Box.Stroke, "Enabled", Cache, "SEnabled", not BS.Filled)
+		WriteProp(Box.Stroke, "Color", Cache, "SColor", BS.Color)
+		WriteProp(Box.Stroke, "Thickness", Cache, "SThick", mathmax(BS.Thickness or 1, 1))
+		WriteProp(Box.Stroke, "Transparency", Cache, "SAlpha", ToAlpha(BS.Transparency))
+	end
+end
+
+local function HideHeadDot(HeadDot)
+	if HeadDot and HeadDot.Cache and HeadDot.Cache.Visible ~= false then
+		HeadDot.Cache.Visible = false
+		if HeadDot.Frame then
+			HeadDot.Frame.Visible = false
+		end
 	end
 end
 
@@ -1654,34 +2004,57 @@ local function UpdateHeadDot(PlayerTable, Head)
 		return
 	end
 
+	local Cache = HeadDot.Cache
 	local HDS = Environment.Visuals.HeadDotSettings
 	if not (Environment.Settings.Enabled and HDS.Enabled) or not (PlayerTable.Checks.Alive and PlayerTable.Checks.Team) then
-		HeadDot.Frame.Visible = false
+		HideHeadDot(HeadDot)
 		return
 	end
 
-	local Vector, OnScreen = WorldToViewportPoint(Head.Position)
+	local Vector, OnScreen = GeoHead(Head)
 	if not OnScreen then
-		HeadDot.Frame.Visible = false
+		HideHeadDot(HeadDot)
 		return
 	end
 
-	local Top = WorldToViewportPoint((Head.CFrame * CFramenew(0, Head.Size.Y / 2, 0)).Position)
-	local Bottom = WorldToViewportPoint((Head.CFrame * CFramenew(0, -Head.Size.Y / 2, 0)).Position)
+	local Top = GeoDotTop(Head)
+	local Bottom = GeoDotBottom(Head)
 	local Radius = mathmax(mathabs(Top.Y - Bottom.Y) / 2, 2)
 
 	local Frame = HeadDot.Frame
-	Frame.Position = UDim2fromOffset(Vector.X, Vector.Y)
-	Frame.Size = UDim2fromOffset(Radius * 2, Radius * 2)
-	Frame.BackgroundColor3 = HDS.Color
-	Frame.BackgroundTransparency = HDS.Filled and ToAlpha(HDS.Transparency) or 1
-	Frame.Visible = true
+	WriteOffset(Frame, "Position", Cache, "PX", "PY", Vector.X, Vector.Y)
+	WriteOffset(Frame, "Size", Cache, "SX", "SY", Radius * 2, Radius * 2)
+	WriteProp(Frame, "BackgroundColor3", Cache, "BgColor", HDS.Color)
+	WriteProp(Frame, "BackgroundTransparency", Cache, "BgAlpha", HDS.Filled and ToAlpha(HDS.Transparency) or 1)
+	WriteProp(Frame, "Visible", Cache, "Visible", true)
 
 	if HeadDot.Stroke then
-		HeadDot.Stroke.Enabled = true
-		HeadDot.Stroke.Color = HDS.Color
-		HeadDot.Stroke.Thickness = mathmax(HDS.Thickness or 1, 1)
-		HeadDot.Stroke.Transparency = HDS.Filled and 1 or ToAlpha(HDS.Transparency)
+		WriteProp(HeadDot.Stroke, "Enabled", Cache, "SEnabled", true)
+		WriteProp(HeadDot.Stroke, "Color", Cache, "SColor", HDS.Color)
+		WriteProp(HeadDot.Stroke, "Thickness", Cache, "SThick", mathmax(HDS.Thickness or 1, 1))
+		WriteProp(HeadDot.Stroke, "Transparency", Cache, "SAlpha", HDS.Filled and 1 or ToAlpha(HDS.Transparency))
+	end
+end
+
+local function HideHealthBar(HealthBar)
+	local Cache = HealthBar and HealthBar.Cache
+	if not Cache then
+		return
+	end
+	local Outline = HealthBar.Outline
+	local Main = HealthBar.Main
+
+	if Cache.OVisible ~= false then
+		Cache.OVisible = false
+		if Outline then
+			Outline.Visible = false
+		end
+	end
+	if Cache.MVisible ~= false then
+		Cache.MVisible = false
+		if Main then
+			Main.Visible = false
+		end
 	end
 end
 
@@ -1691,17 +2064,16 @@ local function UpdateHealthBar(PlayerTable, Humanoid, Head, HRP)
 		return
 	end
 
+	local Cache = HealthBar.Cache
 	local HBS = Environment.Visuals.HealthBarSettings
 	if not (Environment.Settings.Enabled and HBS.Enabled) or not (PlayerTable.Checks.Alive and PlayerTable.Checks.Team) then
-		HealthBar.Main.Visible = false
-		HealthBar.Outline.Visible = false
+		HideHealthBar(HealthBar)
 		return
 	end
 
-	local _, OnScreen = WorldToViewportPoint(HRP.Position)
+	local _, OnScreen = GeoHRP(HRP)
 	if not OnScreen then
-		HealthBar.Main.Visible = false
-		HealthBar.Outline.Visible = false
+		HideHealthBar(HealthBar)
 		return
 	end
 
@@ -1734,45 +2106,56 @@ local function UpdateHealthBar(PlayerTable, Humanoid, Head, HRP)
 	local Main = HealthBar.Main
 	local Outline = HealthBar.Outline
 
-	Outline.Position = UDim2fromOffset(X, Y)
-	Outline.Size = UDim2fromOffset(W, H)
-	Outline.BackgroundTransparency = 1
-	Outline.ZIndex = 1
-	Outline.Visible = true
+	WriteOffset(Outline, "Position", Cache, "OX", "OY", X, Y)
+	WriteOffset(Outline, "Size", Cache, "OW", "OH", W, H)
+	WriteProp(Outline, "Visible", Cache, "OVisible", true)
 
 	if HealthBar.OutlineStroke then
-		HealthBar.OutlineStroke.Enabled = true
-		HealthBar.OutlineStroke.Color = HBS.OutlineColor
-		HealthBar.OutlineStroke.Thickness = 3
-		HealthBar.OutlineStroke.Transparency = ToAlpha(HBS.Transparency)
+		WriteProp(HealthBar.OutlineStroke, "Enabled", Cache, "SEnabled", true)
+		WriteProp(HealthBar.OutlineStroke, "Color", Cache, "SColor", HBS.OutlineColor)
+		WriteProp(HealthBar.OutlineStroke, "Thickness", Cache, "SThick", 3)
+		WriteProp(HealthBar.OutlineStroke, "Transparency", Cache, "SAlpha", ToAlpha(HBS.Transparency))
 	end
 
-	Main.ZIndex = 2
-	Main.BackgroundColor3 = Color3fromRGB(255 - mathfloor(Fraction * 255), mathfloor(Fraction * 255), HBS.Blue or 50)
-	Main.BackgroundTransparency = ToAlpha(HBS.Transparency)
-	Main.Visible = true
+	local Green = mathfloor(Fraction * 255)
+	WriteProp(Main, "BackgroundColor3", Cache, "MainColor", Color3fromRGB(255 - Green, Green, HBS.Blue or 50))
+	WriteProp(Main, "BackgroundTransparency", Cache, "MainAlpha", ToAlpha(HBS.Transparency))
+	WriteProp(Main, "Visible", Cache, "MVisible", true)
 
 	if HBS.Type == 1 or HBS.Type == 2 then
-		Main.Size = UDim2fromOffset(W * Fraction, H)
-		Main.Position = UDim2fromOffset(X, Y)
+		WriteOffset(Main, "Size", Cache, "MW", "MH", W * Fraction, H)
+		WriteOffset(Main, "Position", Cache, "MX", "MY", X, Y)
 	else
-		Main.Size = UDim2fromOffset(W, H * Fraction)
-		Main.Position = UDim2fromOffset(X, Y + H * (1 - Fraction))
+		WriteOffset(Main, "Size", Cache, "MW", "MH", W, H * Fraction)
+		WriteOffset(Main, "Position", Cache, "MX", "MY", X, Y + H * (1 - Fraction))
 	end
+end
+
+local function DestroyHighlight(Highlight)
+	Highlight.Enabled = false
+	Highlight:Destroy()
+end
+
+local function InitHighlight(Highlight, Character)
+	Highlight.Name = "MaDjugaHook_Cham"
+	Highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	Highlight.Parent = Character
+end
+
+local function SetHighlightParent(Highlight, Character)
+	Highlight.Parent = Character
 end
 
 local function UpdateChams(PlayerTable, Character)
 	local CS = Environment.Visuals.ChamsSettings
+	local Chams = PlayerTable.Chams
 
 	if not CS.Enabled then
-		if PlayerTable.Chams and PlayerTable.Chams.Highlight then
-			local Highlight = PlayerTable.Chams.Highlight
-			pcall(function()
-				Highlight.Enabled = false
-				Highlight:Destroy()
-			end)
+		if Chams and Chams.Highlight then
+			local Highlight = Chams.Highlight
+			PlayerTable.Chams = {}
+			pcall(DestroyHighlight, Highlight)
 		end
-		PlayerTable.Chams = {}
 		return
 	end
 
@@ -1780,36 +2163,78 @@ local function UpdateChams(PlayerTable, Character)
 		return
 	end
 
-	local Highlight = PlayerTable.Chams and PlayerTable.Chams.Highlight
+	if not Chams then
+		Chams = {}
+		PlayerTable.Chams = Chams
+	end
+
+	local Highlight = Chams.Highlight
+	if Highlight and Chams.Parent ~= Character and Highlight.Parent ~= Character and Highlight.Parent == nil then
+		-- старый Highlight уничтожен вместе с прежним персонажем
+		Chams.Highlight = nil
+		Highlight = nil
+	end
+
 	if not Highlight then
 		local Ok, NewHighlight = pcall(Instance.new, "Highlight")
 		if not Ok or not NewHighlight then
 			return
 		end
 		Highlight = NewHighlight
-		pcall(function()
-			Highlight.Name = "MaDjugaHook_Cham"
-			Highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-			Highlight.Parent = Character
-		end)
-		PlayerTable.Chams = { Highlight = Highlight }
+		pcall(InitHighlight, Highlight, Character)
+		Chams.Highlight = Highlight
+		Chams.Enabled = nil
+		Chams.Color = nil
+		Chams.FillTr = nil
+		Chams.OutlineTr = nil
+		Chams.Parent = nil
 	end
 
-	pcall(function()
+	if Chams.Parent ~= Character then
 		if Highlight.Parent ~= Character then
-			Highlight.Parent = Character
+			pcall(SetHighlightParent, Highlight, Character)
 		end
+		Chams.Parent = Character
+	end
+
+	if Chams.Enabled ~= true then
 		Highlight.Enabled = true
-		Highlight.FillColor = CS.Color
-		Highlight.OutlineColor = CS.Color
-		if CS.Filled then
-			Highlight.FillTransparency = ToAlpha(CS.Transparency)
-			Highlight.OutlineTransparency = 1
-		else
-			Highlight.FillTransparency = 1
-			Highlight.OutlineTransparency = ToAlpha(CS.Transparency)
-		end
-	end)
+		Chams.Enabled = true
+	end
+
+	local Color = CS.Color
+	if Chams.Color ~= Color then
+		Highlight.FillColor = Color
+		Highlight.OutlineColor = Color
+		Chams.Color = Color
+	end
+
+	local Filled = CS.Filled and true or false
+	local Alpha = ToAlpha(CS.Transparency)
+	local FillTransparency = Filled and Alpha or 1
+	local OutlineTransparency = Filled and 1 or Alpha
+
+	if Chams.FillTr ~= FillTransparency then
+		Highlight.FillTransparency = FillTransparency
+		Chams.FillTr = FillTransparency
+	end
+	if Chams.OutlineTr ~= OutlineTransparency then
+		Highlight.OutlineTransparency = OutlineTransparency
+		Chams.OutlineTr = OutlineTransparency
+	end
+end
+
+local function HideAllWidgets(PlayerTable)
+	HideESP(PlayerTable.ESP)
+
+	local Tracer = PlayerTable.Tracer
+	if Tracer then
+		HideLine(Tracer.Frame, Tracer.Cache)
+	end
+
+	HideBox(PlayerTable.Box)
+	HideHeadDot(PlayerTable.HeadDot)
+	HideHealthBar(PlayerTable.HealthBar)
 end
 
 local function UpdatePlayer(PlayerTable, Player)
@@ -1817,15 +2242,16 @@ local function UpdatePlayer(PlayerTable, Player)
 	local Humanoid = Character and Character:FindFirstChildOfClass("Humanoid")
 	local Head = Character and Character:FindFirstChild("Head")
 	local HRP = Character and Character:FindFirstChild("HumanoidRootPart")
+	local Settings = Environment.Settings
 
 	if Character and Humanoid then
-		if Environment.Settings.AliveCheck then
+		if Settings.AliveCheck then
 			PlayerTable.Checks.Alive = Humanoid.Health > 0
 		else
 			PlayerTable.Checks.Alive = true
 		end
 
-		if Environment.Settings.TeamCheck then
+		if Settings.TeamCheck then
 			PlayerTable.Checks.Team = not IsTeammate(Player)
 		else
 			PlayerTable.Checks.Team = true
@@ -1835,47 +2261,62 @@ local function UpdatePlayer(PlayerTable, Player)
 		PlayerTable.Checks.Team = false
 	end
 
-	if Character then
-		local Rig = DetectRig(Character)
-		if Rig then
-			PlayerTable.RigType = Rig
-		elseif not PlayerTable.RigType then
-			PlayerTable.RigType = "R15"
-		end
+	-- Тип рига определяем один раз на персонажа, а не каждый кадр
+	if Character and PlayerTable.RigCharacter ~= Character then
+		PlayerTable.RigCharacter = Character
+		PlayerTable.RigType = DetectRig(Character, Humanoid) or "R15"
 	end
 
-	if Character and Humanoid and Head and HRP then
+	if Settings.Enabled and Character and Humanoid and Head and HRP then
+		ResetGeo()
 		pcall(UpdateESP, PlayerTable, Player, Character, Humanoid, Head, HRP)
 		pcall(UpdateTracer, PlayerTable, Head, HRP)
 		pcall(UpdateBox, PlayerTable, Head, HRP)
 		pcall(UpdateHeadDot, PlayerTable, Head)
 		pcall(UpdateHealthBar, PlayerTable, Humanoid, Head, HRP)
 	else
-		if PlayerTable.ESP and PlayerTable.ESP.Label then
-			PlayerTable.ESP.Label.Visible = false
-			PlayerTable.ESP.Visible = false
-		end
-		if PlayerTable.Tracer and PlayerTable.Tracer.Frame then
-			PlayerTable.Tracer.Frame.Visible = false
-		end
-		if PlayerTable.Box and PlayerTable.Box.Frame then
-			PlayerTable.Box.Frame.Visible = false
-		end
-		if PlayerTable.HeadDot and PlayerTable.HeadDot.Frame then
-			PlayerTable.HeadDot.Frame.Visible = false
-		end
-		if PlayerTable.HealthBar.Main then
-			PlayerTable.HealthBar.Main.Visible = false
-		end
-		if PlayerTable.HealthBar.Outline then
-			PlayerTable.HealthBar.Outline.Visible = false
-		end
+		HideAllWidgets(PlayerTable)
 	end
 
 	pcall(UpdateChams, PlayerTable, Character)
 end
 
 --// Crosshair
+
+local CrosshairCaches = nil
+local CrosshairShown = false
+
+local function InitCrosshair(Parent)
+	local Parts = Environment.Crosshair.Parts
+
+	local LeftLine = NewLineFrame(Parent, "Crosshair_Left")
+	local RightLine = NewLineFrame(Parent, "Crosshair_Right")
+	local TopLine = NewLineFrame(Parent, "Crosshair_Top")
+	local BottomLine = NewLineFrame(Parent, "Crosshair_Bottom")
+	LeftLine.ZIndex = 10
+	RightLine.ZIndex = 10
+	TopLine.ZIndex = 10
+	BottomLine.ZIndex = 10
+
+	local CenterDot, CenterDotStroke = NewCircleFrame(Parent, "Crosshair_CenterDot")
+	CenterDot.ZIndex = 11
+
+	Parts.LeftLine = LeftLine
+	Parts.RightLine = RightLine
+	Parts.TopLine = TopLine
+	Parts.BottomLine = BottomLine
+	Parts.CenterDot = CenterDot
+	Parts.CenterDotStroke = CenterDotStroke
+
+	local DotCache = { Visible = false }
+	CrosshairCaches = {
+		Left = { Visible = false },
+		Right = { Visible = false },
+		Top = { Visible = false },
+		Bottom = { Visible = false },
+		Dot = DotCache
+	}
+end
 
 local function EnsureCrosshair(Parent)
 	local Parts = Environment.Crosshair.Parts
@@ -1886,23 +2327,7 @@ local function EnsureCrosshair(Parent)
 		return
 	end
 
-	pcall(function()
-		local LeftLine = NewLineFrame(Parent, "Crosshair_Left")
-		local RightLine = NewLineFrame(Parent, "Crosshair_Right")
-		local TopLine = NewLineFrame(Parent, "Crosshair_Top")
-		local BottomLine = NewLineFrame(Parent, "Crosshair_Bottom")
-		for _, Line in ipairs({ LeftLine, RightLine, TopLine, BottomLine }) do
-			Line.ZIndex = 10
-		end
-		local CenterDot, CenterDotStroke = NewCircleFrame(Parent, "Crosshair_CenterDot")
-		CenterDot.ZIndex = 11
-		Parts.LeftLine = LeftLine
-		Parts.RightLine = RightLine
-		Parts.TopLine = TopLine
-		Parts.BottomLine = BottomLine
-		Parts.CenterDot = CenterDot
-		Parts.CenterDotStroke = CenterDotStroke
-	end)
+	pcall(InitCrosshair, Parent)
 end
 
 local function UpdateCrosshair()
@@ -1911,13 +2336,18 @@ local function UpdateCrosshair()
 		return
 	end
 
+	local Caches = CrosshairCaches
+	if not Caches then
+		return
+	end
+
 	local S = Environment.Crosshair.Settings
 	if not S.Enabled then
-		Parts.LeftLine.Visible = false
-		Parts.RightLine.Visible = false
-		Parts.TopLine.Visible = false
-		Parts.BottomLine.Visible = false
-		Parts.CenterDot.Visible = false
+		HideLine(Parts.LeftLine, Caches.Left)
+		HideLine(Parts.RightLine, Caches.Right)
+		HideLine(Parts.TopLine, Caches.Top)
+		HideLine(Parts.BottomLine, Caches.Bottom)
+		HideLine(Parts.CenterDot, Caches.Dot)
 		return
 	end
 
@@ -1936,37 +2366,32 @@ local function UpdateCrosshair()
 	local Rotation = mathrad(S.Rotation or 0)
 	local Cos, Sin = mathcos(Rotation), mathsin(Rotation)
 	local Gap, Size = S.GapSize or 5, S.Size or 12
+	local Inner, Outer = Gap, Size + Gap
+	local Thick, Color, Transp = S.Thickness, S.Color, S.Transparency
 
-	local function Line(Frame, DirX, DirY)
-		SetLine(
-			Frame,
-			AxisX + DirX * Gap, AxisY + DirY * Gap,
-			AxisX + DirX * (Size + Gap), AxisY + DirY * (Size + Gap),
-			S.Thickness, S.Color, S.Transparency
-		)
-	end
+	SetLine(Parts.LeftLine, AxisX - Cos * Inner, AxisY - Sin * Inner, AxisX - Cos * Outer, AxisY - Sin * Outer, Thick, Color, Transp, Caches.Left)
+	SetLine(Parts.RightLine, AxisX + Cos * Inner, AxisY + Sin * Inner, AxisX + Cos * Outer, AxisY + Sin * Outer, Thick, Color, Transp, Caches.Right)
+	SetLine(Parts.TopLine, AxisX + Sin * Inner, AxisY - Cos * Inner, AxisX + Sin * Outer, AxisY - Cos * Outer, Thick, Color, Transp, Caches.Top)
+	SetLine(Parts.BottomLine, AxisX - Sin * Inner, AxisY + Cos * Inner, AxisX - Sin * Outer, AxisY + Cos * Outer, Thick, Color, Transp, Caches.Bottom)
 
-	Line(Parts.LeftLine, -Cos, -Sin)
-	Line(Parts.RightLine, Cos, Sin)
-	Line(Parts.TopLine, Sin, -Cos)
-	Line(Parts.BottomLine, -Sin, Cos)
-
+	local Dot = Caches.Dot
+	local CenterDot = Parts.CenterDot
 	if S.CenterDot then
 		local Radius = mathmax(S.CenterDotSize or 1, 1)
-		Parts.CenterDot.Visible = true
-		Parts.CenterDot.Position = UDim2fromOffset(AxisX, AxisY)
-		Parts.CenterDot.Size = UDim2fromOffset(Radius * 2, Radius * 2)
-		Parts.CenterDot.BackgroundColor3 = S.CenterDotColor
-		Parts.CenterDot.BackgroundTransparency = S.CenterDotFilled and ToAlpha(S.CenterDotTransparency) or 1
+		WriteProp(CenterDot, "Visible", Dot, "Visible", true)
+		WriteOffset(CenterDot, "Position", Dot, "PX", "PY", AxisX, AxisY)
+		WriteOffset(CenterDot, "Size", Dot, "SX", "SY", Radius * 2, Radius * 2)
+		WriteProp(CenterDot, "BackgroundColor3", Dot, "BgColor", S.CenterDotColor)
+		WriteProp(CenterDot, "BackgroundTransparency", Dot, "BgAlpha", S.CenterDotFilled and ToAlpha(S.CenterDotTransparency) or 1)
 
 		if Parts.CenterDotStroke then
-			Parts.CenterDotStroke.Enabled = true
-			Parts.CenterDotStroke.Color = S.CenterDotColor
-			Parts.CenterDotStroke.Thickness = mathmax(S.CenterDotThickness or 1, 1)
-			Parts.CenterDotStroke.Transparency = S.CenterDotFilled and 1 or ToAlpha(S.CenterDotTransparency)
+			WriteProp(Parts.CenterDotStroke, "Enabled", Dot, "SEnabled", true)
+			WriteProp(Parts.CenterDotStroke, "Color", Dot, "SColor", S.CenterDotColor)
+			WriteProp(Parts.CenterDotStroke, "Thickness", Dot, "SThick", mathmax(S.CenterDotThickness or 1, 1))
+			WriteProp(Parts.CenterDotStroke, "Transparency", Dot, "SAlpha", S.CenterDotFilled and 1 or ToAlpha(S.CenterDotTransparency))
 		end
 	else
-		Parts.CenterDot.Visible = false
+		HideLine(CenterDot, Dot)
 	end
 end
 
@@ -1982,18 +2407,24 @@ local function Wrap(Player)
 		return
 	end
 
+	local Character = Player.Character
 	local Value = {
 		Player = Player,
 		Name = Player.Name,
-		RigType = DetectRig(Player.Character) or "R15",
+		RigCharacter = Character,
+		RigType = DetectRig(Character) or "R15",
 		Checks = { Alive = true, Team = true },
 		ESP = nil, Tracer = nil, Box = nil, HeadDot = nil,
 		HealthBar = { Main = nil, Outline = nil, OutlineStroke = nil },
-		Chams = {}
+		Chams = {},
+		WidgetsReady = false
 	}
 
+	PlayerTablesByPlayer[Player] = Value
+	PlayerTablesByName[Value.Name] = Value
 	Environment.WrappedPlayers[#Environment.WrappedPlayers + 1] = Value
 	EnsurePlayerWidgets(Value, Player, Parent)
+	Value.WidgetsReady = Value.ESP ~= nil and Value.Tracer ~= nil and Value.Box ~= nil and Value.HeadDot ~= nil and Value.HealthBar.Main ~= nil
 end
 
 local function UnWrap(Player)
@@ -2001,10 +2432,24 @@ local function UnWrap(Player)
 		return
 	end
 
-	for i, Value in next, Environment.WrappedPlayers do
-		if Value.Player == Player or Value.Name == Player.Name then
-			DestroyPlayerWidgets(Value)
-			table.remove(Environment.WrappedPlayers, i)
+	local Value = GetPlayerTable(Player)
+	if not Value then
+		return
+	end
+
+	DestroyPlayerWidgets(Value)
+
+	if PlayerTablesByPlayer[Value.Player] == Value then
+		PlayerTablesByPlayer[Value.Player] = nil
+	end
+	if Value.Name and PlayerTablesByName[Value.Name] == Value then
+		PlayerTablesByName[Value.Name] = nil
+	end
+
+	local Wrapped = Environment.WrappedPlayers
+	for Index = #Wrapped, 1, -1 do
+		if Wrapped[Index] == Value then
+			table.remove(Wrapped, Index)
 			break
 		end
 	end
@@ -2013,27 +2458,36 @@ end
 --// Render
 
 local function OnRender()
+	FrameCamera = GetCamera()
+
 	local Parent = EnsureGui()
-	if Parent then
+	if Parent and not Environment.Crosshair.Parts.LeftLine then
 		EnsureCrosshair(Parent)
 	end
 
-	for _, Player in next, Players:GetPlayers() do
+	local PlayersList = Players:GetPlayers()
+	for Index = 1, #PlayersList do
+		local Player = PlayersList[Index]
 		if Player ~= LocalPlayer and not GetPlayerTable(Player) then
 			pcall(Wrap, Player)
 		end
 	end
 
-	for _, PlayerTable in next, Environment.WrappedPlayers do
-		pcall(function()
-			if Parent and (not PlayerTable.ESP or not PlayerTable.Tracer or not PlayerTable.Box or not PlayerTable.HeadDot or not PlayerTable.HealthBar.Main) then
-				EnsurePlayerWidgets(PlayerTable, PlayerTable.Player, Parent)
-			end
-			UpdatePlayer(PlayerTable, PlayerTable.Player)
-		end)
+	local Wrapped = Environment.WrappedPlayers
+	for Index = 1, #Wrapped do
+		local PlayerTable = Wrapped[Index]
+		if Parent and not PlayerTable.WidgetsReady then
+			EnsurePlayerWidgets(PlayerTable, PlayerTable.Player, Parent)
+			PlayerTable.WidgetsReady = PlayerTable.ESP ~= nil and PlayerTable.Tracer ~= nil and PlayerTable.Box ~= nil and PlayerTable.HeadDot ~= nil and PlayerTable.HealthBar.Main ~= nil
+		end
+		pcall(UpdatePlayer, PlayerTable, PlayerTable.Player)
 	end
 
-	pcall(UpdateCrosshair)
+	local CrosshairEnabled = Environment.Crosshair.Settings.Enabled
+	if CrosshairEnabled or CrosshairShown then
+		pcall(UpdateCrosshair)
+		CrosshairShown = CrosshairEnabled
+	end
 end
 
 local function Load()
@@ -2073,10 +2527,16 @@ local function Teardown()
 	end
 	Environment.WrappedPlayers = {}
 
+	PlayerTablesByPlayer = {}
+	PlayerTablesByName = {}
+
 	for _, v in next, Environment.Crosshair.Parts do
 		DestroyWidget(v)
 	end
 	Environment.Crosshair.Parts = {}
+	CrosshairCaches = nil
+	CrosshairShown = false
+	FrameCamera = nil
 
 	if Gui then
 		pcall(function()
@@ -2287,7 +2747,9 @@ local function CreateDefaultSettings()
 		WallPenetrationAimPart = "Smart", -- Smart / Head / UpperTorso / LowerTorso / HumanoidRootPart
 		WallPenetrationTeamCheck = true, -- не стрелять по союзникам
 		WallPenetrationSticky = true, -- держать выбранную цель, пока она валидна
-		WallPenetrationDesync = true -- позиционный трюк для засчитывания выстрела
+		WallPenetrationDesync = true, -- позиционный трюк для засчитывания выстрела
+		SpreadMultiplier = 1, -- множитель разброса оружия: 0 = без разброса, 1 = как в игре
+		RecoilMultiplier = 1 -- множитель отдачи оружия: 0 = без отдачи, 1 = как в игре
 	}
 end
 
@@ -2337,6 +2799,168 @@ local function SafeRequire(Module)
 	end
 
 	return nil
+end
+
+--// Weapon modifiers (разброс и отдача)
+--
+-- Клиент Rivals хранит параметры каждого оружия в общей таблице
+-- ReplicatedStorage.Modules.ItemLibrary.Items[Name] (Info предмета).
+-- Gun / ClientItem читают оттуда ShootSpread, QuickShotSpread, ShootRecoil и т.д.
+-- Мы запоминаем исходные значения и умножаем их на множители из настроек:
+--   SpreadMultiplier = 0 -> разброс нулевой, 1 -> как в игре;
+--   RecoilMultiplier = 0 -> отдача нулевая, 1 -> как в игре.
+-- При Exit / ResetSettings / возврате ползунков к 1 исходные значения возвращаются.
+
+local SPREAD_FIELDS = {
+	"ShootSpread",
+	"QuickShotSpread",
+	"ShootSpreadPerVelocityUnit",
+	"ShootSpreadPerVelocityLimit"
+}
+
+local RECOIL_FIELDS = {
+	"ShootRecoil",
+	"ShootCameraDisplacementRecoil",
+	"ShootCameraDisplacementRecoilWhileAiming"
+}
+
+local WeaponState = {
+	Library = nil, -- то, что вернул require(ItemLibrary)
+	Originals = {}, -- [Info] = { [Field] = исходное значение }
+	Patched = {}, -- список Info-таблиц, куда мы писали
+	Resolved = false,
+	LastAttempt = -mathhuge
+}
+
+local function RestoreWeaponModifiers()
+	if #WeaponState.Patched == 0 then
+		return
+	end
+
+	for Index = #WeaponState.Patched, 1, -1 do
+		local Info = WeaponState.Patched[Index]
+		local Originals = WeaponState.Originals[Info]
+		if Originals then
+			pcall(function()
+				for Field, Value in pairs(Originals) do
+					Info[Field] = Value
+				end
+			end)
+		end
+	end
+
+	WeaponState.Patched = {}
+end
+
+local function ResolveItemLibrary()
+	if WeaponState.Resolved then
+		return WeaponState.Library
+	end
+
+	local Now = os.clock()
+	if Now - WeaponState.LastAttempt < 1 then
+		return nil
+	end
+	WeaponState.LastAttempt = Now
+
+	local RSModules = ReplicatedStorage and ReplicatedStorage:FindFirstChild("Modules")
+	local ItemLibraryScript = RSModules and RSModules:FindFirstChild("ItemLibrary")
+	local Library = SafeRequire(ItemLibraryScript)
+
+	if type(Library) ~= "table" or type(Library.Items) ~= "table" then
+		return nil
+	end
+
+	if WeaponState.Library ~= Library then
+		WeaponState.Originals = {}
+		WeaponState.Patched = {}
+	end
+
+	WeaponState.Library = Library
+	WeaponState.Resolved = true
+	return Library
+end
+
+local function ApplyWeaponModifiers()
+	local Settings = Environment.Settings
+
+	local Spread = tonumber(Settings.SpreadMultiplier) or 1
+	if Spread < 0 then
+		Spread = 0
+	elseif Spread > 1 then
+		Spread = 1
+	end
+
+	local Recoil = tonumber(Settings.RecoilMultiplier) or 1
+	if Recoil < 0 then
+		Recoil = 0
+	elseif Recoil > 1 then
+		Recoil = 1
+	end
+
+	-- Всегда возвращаем исходные значения, затем применяем множители заново:
+	-- так значения не «перемножаются» при каждом вызове.
+	RestoreWeaponModifiers()
+
+	if Spread == 1 and Recoil == 1 then
+		return true
+	end
+
+	local Library = ResolveItemLibrary()
+	if not Library then
+		return false
+	end
+
+	local Ok = pcall(function()
+		for _, Info in pairs(Library.Items) do
+			if type(Info) == "table" then
+				local Originals = WeaponState.Originals[Info]
+				if not Originals then
+					Originals = {}
+					for _, Field in ipairs(SPREAD_FIELDS) do
+						if type(Info[Field]) == "number" then
+							Originals[Field] = Info[Field]
+						end
+					end
+					for _, Field in ipairs(RECOIL_FIELDS) do
+						if type(Info[Field]) == "number" then
+							Originals[Field] = Info[Field]
+						end
+					end
+					WeaponState.Originals[Info] = Originals
+				end
+
+				local Any = false
+
+				for _, Field in ipairs(SPREAD_FIELDS) do
+					local Base = Originals[Field]
+					if Base then
+						Info[Field] = Base * Spread
+						Any = true
+					end
+				end
+
+				for _, Field in ipairs(RECOIL_FIELDS) do
+					local Base = Originals[Field]
+					if Base then
+						Info[Field] = Base * Recoil
+						Any = true
+					end
+				end
+
+				if Any then
+					WeaponState.Patched[#WeaponState.Patched + 1] = Info
+				end
+			end
+		end
+	end)
+
+	if not Ok then
+		RestoreWeaponModifiers()
+		return false
+	end
+
+	return true
 end
 
 local function ResolveGameModules()
@@ -2934,6 +3558,8 @@ local function TryInstallHook()
 	ActiveGun = Gun
 	Environment.Hooked = true
 	Environment.Available = true
+
+	pcall(ApplyWeaponModifiers)
 	return true
 end
 
@@ -2972,17 +3598,24 @@ local function ConnectWatcher()
 
 	pcall(function()
 		Environment.WatcherConnection = RunService.Heartbeat:Connect(function()
-			if Environment.Hooked then
-				return
-			end
-
 			local Now = os.clock()
 			if Now - LastInstallAttempt < 1 then
 				return
 			end
 			LastInstallAttempt = Now
 
-			pcall(TryInstallHook)
+			if not Environment.Hooked then
+				pcall(TryInstallHook)
+			end
+
+			-- ItemLibrary мог ещё не успеть загрузиться к моменту включения
+			-- ползунков: пробуем применить модификаторы разброса/отдачи.
+			if not WeaponState.Resolved then
+				local Settings = Environment.Settings
+				if (Settings.SpreadMultiplier or 1) ~= 1 or (Settings.RecoilMultiplier or 1) ~= 1 then
+					pcall(ApplyWeaponModifiers)
+				end
+			end
 		end)
 	end)
 end
@@ -3000,6 +3633,13 @@ function Environment.Functions:Exit()
 	RemoveHook()
 	StopWallbangDesync()
 
+	-- Возвращаем оружию исходные разброс и отдачу
+	RestoreWeaponModifiers()
+	WeaponState.Originals = {}
+	WeaponState.Library = nil
+	WeaponState.Resolved = false
+	WeaponState.LastAttempt = -mathhuge
+
 	if getgenv().MaDjugaHook and getgenv().MaDjugaHook.Rivals == Environment then
 		getgenv().MaDjugaHook.Rivals = nil
 	end
@@ -3015,6 +3655,13 @@ end
 function Environment.Functions:ResetSettings()
 	StopWallbangDesync()
 	Environment.Settings = CreateDefaultSettings()
+
+	-- Множители сброшены к 1 -> возвращаем исходные значения ItemLibrary
+	RestoreWeaponModifiers()
+	WeaponState.Originals = {}
+	WeaponState.Library = nil
+	WeaponState.Resolved = false
+	WeaponState.LastAttempt = -mathhuge
 end
 
 function Environment.Functions:SyncState()
@@ -3025,6 +3672,8 @@ function Environment.Functions:SyncState()
 	if not Environment.Hooked then
 		pcall(TryInstallHook)
 	end
+
+	pcall(ApplyWeaponModifiers)
 end
 
 --// Start
@@ -4105,9 +4754,14 @@ local ConfigsSavedSection = ConfigsTab:CreateSection({
 
 local RivalsWallPenSection = nil
 local RivalsTargetSection = nil
+local RivalsWeaponSection = nil
 if RivalsTab and Rivals then
 	RivalsWallPenSection = RivalsTab:CreateSection({
 		Name = "Wall Penetration (прострелы сквозь стены)"
+	})
+
+	RivalsWeaponSection = RivalsTab:CreateSection({
+		Name = "Weapon (разброс и отдача)"
 	})
 
 	RivalsTargetSection = RivalsTab:CreateSection({
@@ -4913,7 +5567,7 @@ CrosshairSettings_CenterDot:AddToggle({
 
 --// Rivals UI (только в игре Rivals)
 
-if Rivals and RivalsWallPenSection and RivalsTargetSection then
+if Rivals and RivalsWallPenSection and RivalsTargetSection and RivalsWeaponSection then
 	local function SyncRivals()
 		if Rivals.Functions and Rivals.Functions.SyncState then
 			pcall(Rivals.Functions.SyncState, Rivals.Functions)
@@ -4996,6 +5650,32 @@ if Rivals and RivalsWallPenSection and RivalsTargetSection then
 		List = {"Smart", "Head", "UpperTorso", "LowerTorso", "HumanoidRootPart"},
 		Nothing = "Smart"
 	}).Default = Rivals.Settings.WallPenetrationAimPart
+
+	-- Разброс оружия: 0 = полностью убрать, 1 = как в игре (по умолчанию)
+	RivalsWeaponSection:AddSlider({
+		Name = "Spread Multiplier (разброс: 0 = нет, 1 = обычный)",
+		Value = Rivals.Settings.SpreadMultiplier,
+		Callback = function(New, Old)
+			Rivals.Settings.SpreadMultiplier = New
+			SyncRivals()
+		end,
+		Min = 0,
+		Max = 1,
+		Decimals = 1 -- 0 нельзя: в UI-библиотеке баг (tostring(nil) -> 'nil' -> %0.nilf)
+	}).Default = Rivals.Settings.SpreadMultiplier
+
+	-- Отдача оружия: 0 = полностью убрать, 1 = как в игре (по умолчанию)
+	RivalsWeaponSection:AddSlider({
+		Name = "Recoil Multiplier (отдача: 0 = нет, 1 = обычная)",
+		Value = Rivals.Settings.RecoilMultiplier,
+		Callback = function(New, Old)
+			Rivals.Settings.RecoilMultiplier = New
+			SyncRivals()
+		end,
+		Min = 0,
+		Max = 1,
+		Decimals = 1 -- 0 нельзя: в UI-библиотеке баг (tostring(nil) -> 'nil' -> %0.nilf)
+	}).Default = Rivals.Settings.RecoilMultiplier
 end
 
 --// Configs UI
