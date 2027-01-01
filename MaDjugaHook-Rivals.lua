@@ -107,6 +107,8 @@ local Environment = getgenv().MaDjugaHook.Rivals
 
 local ActiveGun = nil
 local OriginalStartShooting = nil
+local InstalledHook
+local HookGeneration = 0
 local DuelControllerRef = nil
 
 local SMART_PARTS = {
@@ -788,6 +790,7 @@ local function StartWallbangDesync(TargetPlayer)
 
 	local OkConnection, Connection = pcall(function()
 		return RunService.Heartbeat:Connect(function()
+			local StepOk, StepError = pcall(function()
 			if not WallbangRuntime.Active then
 				return
 			end
@@ -817,6 +820,12 @@ local function StartWallbangDesync(TargetPlayer)
 				pcall(function()
 					RunService:BindToRenderStep(WallbangRuntime.RestoreName, 101, RestoreWallbangFrame)
 				end)
+			end
+			end)
+			if not StepOk then
+				Environment.Status = "сбой телепорта"
+				warn("[Wallbang] " .. tostring(StepError))
+				StopWallbangDesync()
 			end
 		end)
 	end)
@@ -918,11 +927,11 @@ end
 
 --// Wallbang StartShooting wrapper
 
-local function WallbangStartShooting(self, ...)
-	local Original = OriginalStartShooting
+local function WallbangStartShooting(Original, self, ...)
 	if not Original then return nil end
 	local Root = getgenv().MaDjugaHook
 	local Settings = Environment.Settings
+	Environment.Status = "нет цели"
 	local TargetPlayer, Part, Blocked, Prepared
 	local Current = Root and Root.Rivals == Environment and self and self.ClientFighter and self.ClientFighter.IsLocalPlayer
 	-- Do not relocate for a cooldown check that cannot produce a shot.
@@ -943,6 +952,7 @@ local function WallbangStartShooting(self, ...)
 				local Ok, Started = KeepWallbangAlive(TargetPlayer)
 				if Ok then
 					Prepared = true
+					Environment.Status = "подготовка"
 					local Wait = WallbangRuntime.ReadyAt and math.max(0, WallbangRuntime.ReadyAt - os.clock()) or (Started and 0.10 or 0)
 					if Wait > 0 then task.wait(Wait) end
 				else
@@ -979,6 +989,7 @@ local function WallbangStartShooting(self, ...)
 	Results[3] = WriteShotPayload(Results[3], Payload)
 	Results[4] = true
 	Results.n = mathmax(Results.n, 4)
+	Environment.Status = "пакет подготовлен"
 	if Prepared then FinishWallbangShot() end
 	return table.unpack(Results, 1, Results.n)
 end
@@ -986,54 +997,45 @@ end
 --// Hook management
 
 local function TryInstallHook()
-	if Environment.Hooked then
-		return true
-	end
-
 	local Gun, Utility, DuelController = ResolveGameModules()
 	if not Gun or not Utility then
+		Environment.Status = "модули не готовы"
 		return false
 	end
-
-	Environment.Utility = Utility
-	DuelControllerRef = DuelController
-
-	local OkHook = pcall(function()
-		OriginalStartShooting = Gun.StartShooting
-		Gun.StartShooting = WallbangStartShooting
-	end)
-
-	if not OkHook then
-		OriginalStartShooting = nil
-		return false
+	if Environment.Hooked and ActiveGun == Gun and Gun.StartShooting == InstalledHook then return true end
+	StopWallbangDesync()
+	HookGeneration += 1
+	if ActiveGun and InstalledHook and ActiveGun.StartShooting == InstalledHook then
+		ActiveGun.StartShooting = OriginalStartShooting
 	end
-
-	ActiveGun = Gun
-	Environment.Hooked = true
-	Environment.Available = true
-
+	local Previous = Gun.StartShooting
+	local Generation = HookGeneration
+	local Hook = function(self, ...)
+		local Root = getgenv().MaDjugaHook
+		if Generation ~= HookGeneration or not Root or Root.Rivals ~= Environment then
+			return Previous(self, ...)
+		end
+		return WallbangStartShooting(Previous, self, ...)
+	end
+	local Ok = pcall(function() Gun.StartShooting = Hook end)
+	if not Ok then Environment.Hooked = false Environment.Status = "хук недоступен" return false end
+	OriginalStartShooting, InstalledHook, ActiveGun = Previous, Hook, Gun
+	Environment.Utility, DuelControllerRef = Utility, DuelController
+	Environment.Hooked, Environment.Available = true, true
+	Environment.Status = "готов"
 	pcall(ApplyWeaponModifiers)
 	return true
 end
 
 local function RemoveHook()
-	if not Environment.Hooked then
-		return
-	end
-
+	HookGeneration += 1
 	StopWallbangDesync()
-
-	if ActiveGun and OriginalStartShooting then
-		pcall(function()
-			if ActiveGun.StartShooting == WallbangStartShooting then
-				ActiveGun.StartShooting = OriginalStartShooting
-			end
-		end)
+	if ActiveGun and InstalledHook and ActiveGun.StartShooting == InstalledHook then
+		pcall(function() ActiveGun.StartShooting = OriginalStartShooting end)
 	end
-
-	ActiveGun = nil
-	OriginalStartShooting = nil
+	ActiveGun, InstalledHook, OriginalStartShooting = nil, nil, nil
 	Environment.Hooked = false
+	Environment.Status = "выключен"
 end
 
 --// Watcher: пытается найти модули Rivals и повесить хук
@@ -1057,9 +1059,7 @@ local function ConnectWatcher()
 			end
 			LastInstallAttempt = Now
 
-			if not Environment.Hooked then
-				pcall(TryInstallHook)
-			end
+			pcall(TryInstallHook)
 
 			-- ItemLibrary мог ещё не успеть загрузиться к моменту включения
 			-- ползунков: пробуем применить модификаторы разброса/отдачи.
@@ -1195,9 +1195,18 @@ end
 
 --// Start
 
+local AutoRetryAt = 0
 AutoConnection = RunService.Heartbeat:Connect(function()
+	if os.clock() < AutoRetryAt then return end
 	local Ok, Error = pcall(AutoStep)
-	if not Ok then Environment.Settings.AutoFire = false warn("[AutoFire] " .. tostring(Error)) end
+	if not Ok then
+		AutoRetryAt = os.clock() + 0.5
+		Environment.Status = "авто: ожидание данных"
+		if Environment.LastAutoError ~= tostring(Error) then warn("[AutoFire] " .. tostring(Error)) end
+		Environment.LastAutoError = tostring(Error)
+	else
+		Environment.LastAutoError = nil
+	end
 end)
 
 ConnectWatcher()

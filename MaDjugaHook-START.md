@@ -1,5 +1,17 @@
 # MaDjugaHook startup
 
+The one-second watcher now checks whether the gun module and installed handler
+are still current. Replacement handlers get generation-bound closures; captured
+old hooks pass through without recursively redirecting another shot. Teleport
+callback errors stop and restore its runtime instead of leaving Active stuck.
+Transient AutoFire errors back off for 0.5 seconds and retry without clearing
+the user's enabled setting. These mechanisms do not confirm server damage.
+
+The full bundle's Wallbang watermark row reports «готов», «нет цели»,
+«подготовка», «пакет подготовлен» or a recovery status. A prepared packet is
+not a confirmed hit. Mocked hook-replacement/unload checks pass; live client
+testing is still needed to identify intermittent server-side rejection.
+
 AutoFire no longer adds a fixed 0.12-second click interval on top of the
 equipped weapon's cooldown. Guns with a cached timer use that readiness check
 and a bounded input throttle; without a cached timer, ShootCooldown remains
