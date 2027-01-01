@@ -1,5 +1,19 @@
 # MaDjugaHook startup
 
+Latest changes: Misc is now titled «Разное». Rivals defaults to no character
+relocation (AvoidMeleeExposure), including when old configs enable desync.
+This removes the deliberate five-stud displacement beneath an opponent;
+wall-hit registration without that displacement remains unverified.
+
+Optional AutoFire clicks only for a living local gun user with ammo, confirmed
+executor focus, a closed menu and an obstructed target. It requires readable
+dueler/entity/equipped-item state. ForceField, invincibility visuals, active
+katana deflect and any carried Riot Shield prevent automatic input. Unknown
+states prevent input too. Holodome-specific deployed geometry and other new
+defensive mechanics are not validated; this is not a universal protection
+detector. AutoFire is off by default and is disabled while positional desync
+is allowed. No live-client verification has been performed.
+
 Run the online loader in the executor:
 
 ```lua

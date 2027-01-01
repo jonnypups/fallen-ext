@@ -84,7 +84,9 @@ local function CreateDefaultSettings()
 		WallPenetrationAimPart = "Smart", -- Smart / Head / UpperTorso / LowerTorso / HumanoidRootPart
 		WallPenetrationTeamCheck = true, -- не стрелять по союзникам
 		WallPenetrationSticky = true, -- держать выбранную цель, пока она валидна
-		WallPenetrationDesync = true, -- позиционный трюк для засчитывания выстрела
+		WallPenetrationDesync = false, -- позиционный трюк для засчитывания выстрела
+		AvoidMeleeExposure = true,
+		AutoFire = false,
 		SpreadMultiplier = 1, -- множитель разброса оружия: 0 = без разброса, 1 = как в игре
 		RecoilMultiplier = 1, -- множитель отдачи оружия: 0 = без отдачи, 1 = как в игре
 		FireRateMultiplier = 1 -- скорострельность: 1 = как в игре, 5 = в 5 раз быстрее
@@ -961,7 +963,7 @@ local function WallbangStartShooting(self, ...)
 			return PassThrough()
 		end
 
-		if Settings.WallPenetrationDesync then
+		if Settings.WallPenetrationDesync and not Settings.AvoidMeleeExposure then
 			local OkAlive, StartedNow = KeepWallbangAlive(TargetPlayer)
 			if not OkAlive then
 				return PassThrough()
@@ -1078,9 +1080,73 @@ local function ConnectWatcher()
 	end)
 end
 
+-- Automatic input is allowed only with readable protection state and confirmed focus.
+local function ProtectionClear(Player)
+	local Character = Player and Player.Character
+	if not Character or Character:FindFirstChildOfClass("ForceField") then return false end
+	local Controller = DuelControllerRef
+	if not Controller or type(Controller.GetDuel) ~= "function" then return false end
+	local Ok, Clear = pcall(function()
+		local Duel = Controller:GetDuel(LocalPlayer)
+		if not Duel or type(Duel.GetDueler) ~= "function" then return false end
+		local Dueler = Duel:GetDueler(Player)
+		local Fighter = Dueler and Dueler.ClientFighter
+		if type(Fighter) ~= "table" or type(Fighter.Entity) ~= "table"
+			or type(Fighter.Items) ~= "table" or type(Fighter.EquippedItem) ~= "table" then return false end
+		if Fighter.Entity._invincibility_visual then return false end
+		local Item = Fighter.EquippedItem
+		if Item._deflect_hash then
+			if type(Item._attack_cooldown) ~= "number" or tick() < Item._attack_cooldown then return false end
+		end
+		-- Conservative: skip any target carrying a shield, not just frontal blocks.
+		if Item.Name == "Riot Shield" then return false end
+		for _, Other in pairs(Fighter.Items) do
+			if type(Other) == "table" and Other.Name == "Riot Shield" then return false end
+		end
+		return true
+	end)
+	return Ok and Clear == true
+end
+local AutoConnection
+local LastAutoShot = 0
+local function AutoStep()
+	local Settings = Environment.Settings
+	if not Settings.AutoFire or not Settings.WallPenetration or not Environment.Hooked then return end
+	if not Settings.AvoidMeleeExposure and Settings.WallPenetrationDesync then return end
+	local UI = getgenv().MaDjugaHook and getgenv().MaDjugaHook.UI
+	if not UI or not UI.IsOpen or UI.IsOpen() then return end
+	local Input = game:GetService("UserInputService")
+	if Input:GetFocusedTextBox() or Input:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then return end
+	local Focus = isrbxactive or isgameactive
+	if type(Focus) ~= "function" or type(mouse1click) ~= "function" then return end
+	local OkFocus, Focused = pcall(Focus)
+	if not OkFocus or not Focused then return end
+	local Character = LocalPlayer.Character
+	local Humanoid = Character and Character:FindFirstChildOfClass("Humanoid")
+	local Root = Character and Character:FindFirstChild("HumanoidRootPart")
+	if not Root or not Humanoid or Humanoid.Health <= 0 then return end
+	local Duel = DuelControllerRef and DuelControllerRef:GetDuel(LocalPlayer)
+	local LocalDueler = Duel and Duel:GetDueler(LocalPlayer)
+	local Fighter = LocalDueler and LocalDueler.ClientFighter
+	local Item = Fighter and Fighter.EquippedItem
+	local Info = Item and Item.Info
+	if type(Info) ~= "table" or type(Info.ShootCooldown) ~= "number" or type(Item.Get) ~= "function" then return end
+	local Ammo = Item:Get("Ammo")
+	if type(Ammo) ~= "number" or Ammo <= 0 then return end
+	if type(Item._shoot_cooldown) == "number" and tick() < Item._shoot_cooldown then return end
+	local Player, Part = AcquireTarget(DuelControllerRef)
+	if not Player or not Part or not ProtectionClear(Player) then return end
+	if not IsBlocked(Root.Position, Player.Character, Part) then return end
+	local Now = os.clock()
+	if Now - LastAutoShot < 0.12 then return end
+	LastAutoShot = Now
+	mouse1click()
+end
+
 --// Functions
 
 function Environment.Functions:Exit()
+	if AutoConnection then AutoConnection:Disconnect() AutoConnection = nil end
 	if Environment.WatcherConnection then
 		pcall(function()
 			Environment.WatcherConnection:Disconnect()
@@ -1123,7 +1189,7 @@ function Environment.Functions:ResetSettings()
 end
 
 function Environment.Functions:SyncState()
-	if (not Environment.Settings.WallPenetration or not Environment.Settings.WallPenetrationDesync) and WallbangRuntime.Active then
+	if (not Environment.Settings.WallPenetration or not Environment.Settings.WallPenetrationDesync or Environment.Settings.AvoidMeleeExposure) and WallbangRuntime.Active then
 		StopWallbangDesync()
 	end
 
@@ -1135,6 +1201,11 @@ function Environment.Functions:SyncState()
 end
 
 --// Start
+
+AutoConnection = RunService.Heartbeat:Connect(function()
+	local Ok, Error = pcall(AutoStep)
+	if not Ok then Environment.Settings.AutoFire = false warn("[AutoFire] " .. tostring(Error)) end
+end)
 
 ConnectWatcher()
 pcall(TryInstallHook)
