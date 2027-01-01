@@ -119,6 +119,21 @@ getgenv().MaDjugaHook.WallHack = {
 			OutlineColor = Color3fromRGB(0, 0, 0),
 			Blue = 50,
 			Type = 3 -- 1 - Top; 2 - Bottom; 3 - Left; 4 - Right
+		},
+
+		-- Цвет визуалов игрока, на которого наведён аимбот (Aimbot.Locked)
+		AimTargetSettings = {
+			Enabled = true,
+			Color = Color3fromRGB(255, 80, 80)
+		},
+
+		-- Линия (snapline) к игроку, на которого наведён аимбот / Silent Aim
+		SnaplinesSettings = {
+			Enabled = true,
+			Type = 1, -- 1 - Bottom; 2 - Center; 3 - Mouse
+			Transparency = 0.7,
+			Thickness = 1,
+			Color = Color3fromRGB(255, 255, 255)
 		}
 	},
 
@@ -142,6 +157,8 @@ getgenv().MaDjugaHook.WallHack = {
 
 		Parts = {}
 	},
+
+	SnapLine = { Frame = nil },
 
 	WrappedPlayers = {}
 }
@@ -854,6 +871,43 @@ end
 
 --// Visual updates
 
+-- Игрок, на которого наведён аимбот в этом кадре (Aimbot.Locked), и
+-- настройки подсветки/снаплайна цели
+local FrameAimTarget = nil
+local SnapLine = nil
+local SnapLineCache = { Visible = false }
+
+local function GetAimTargetPlayer()
+	local Root = getgenv().MaDjugaHook
+	local Aimbot = Root and Root.Aimbot
+	if type(Aimbot) ~= "table" then
+		return nil
+	end
+
+	local Settings = Aimbot.Settings
+	if type(Settings) ~= "table" or not Settings.Enabled then
+		return nil
+	end
+
+	local Target = Aimbot.Locked
+	if Target and Target.Parent then
+		return Target
+	end
+
+	return nil
+end
+
+-- Цвет визуала: для цели аима — настроенный цвет, для остальных — обычный
+local function ResolveVisualColor(DefaultColor, IsTarget)
+	if IsTarget then
+		local TargetSettings = Environment.Visuals.AimTargetSettings
+		if TargetSettings and TargetSettings.Enabled then
+			return TargetSettings.Color or DefaultColor
+		end
+	end
+	return DefaultColor
+end
+
 local function HideESP(ESP)
 	if ESP and (ESP.Visible or ESP.Cache.Vis ~= false) then
 		ESP.Visible = false
@@ -864,7 +918,7 @@ local function HideESP(ESP)
 	end
 end
 
-local function UpdateESP(PlayerTable, Player, Character, Humanoid, Head, HRP)
+local function UpdateESP(PlayerTable, Player, Character, Humanoid, Head, HRP, IsTarget)
 	local ESP = PlayerTable.ESP
 	if not ESP or not ESP.Label then
 		return
@@ -907,7 +961,7 @@ local function UpdateESP(PlayerTable, Player, Character, Humanoid, Head, HRP)
 	local Label = ESP.Label
 
 	WriteProp(Label, "Text", Cache, "Text", Text)
-	WriteProp(Label, "TextColor3", Cache, "TextColor", ESPSettings.TextColor)
+	WriteProp(Label, "TextColor3", Cache, "TextColor", ResolveVisualColor(ESPSettings.TextColor, IsTarget))
 	WriteProp(Label, "TextSize", Cache, "TextSize", ESPSettings.TextSize or 14)
 	WriteProp(Label, "TextTransparency", Cache, "TextAlpha", ToAlpha(ESPSettings.TextTransparency))
 	WriteProp(Label, "Font", Cache, "Font", ResolveFont(ESPSettings.TextFont) or Label.Font)
@@ -925,7 +979,7 @@ local function UpdateESP(PlayerTable, Player, Character, Humanoid, Head, HRP)
 	ESP.Text = Text
 end
 
-local function UpdateTracer(PlayerTable, Head, HRP)
+local function UpdateTracer(PlayerTable, Head, HRP, IsTarget)
 	local Tracer = PlayerTable.Tracer
 	if not Tracer or not Tracer.Frame then
 		return
@@ -968,7 +1022,7 @@ local function UpdateTracer(PlayerTable, Head, HRP)
 		FromX, FromY = Viewport.X / 2, Viewport.Y
 	end
 
-	SetLine(Tracer.Frame, FromX, FromY, ToX, ToY, TS.Thickness, TS.Color, TS.Transparency, Cache)
+	SetLine(Tracer.Frame, FromX, FromY, ToX, ToY, TS.Thickness, ResolveVisualColor(TS.Color, IsTarget), TS.Transparency, Cache)
 end
 
 local function HideBox(Box)
@@ -980,7 +1034,7 @@ local function HideBox(Box)
 	end
 end
 
-local function UpdateBox(PlayerTable, Head, HRP)
+local function UpdateBox(PlayerTable, Head, HRP, IsTarget)
 	local Box = PlayerTable.Box
 	if not Box or not Box.Frame then
 		return
@@ -1001,16 +1055,17 @@ local function UpdateBox(PlayerTable, Head, HRP)
 
 	local MinX, MinY, MaxX, MaxY = GetBoxBounds(HRP, Head, BS.Increase)
 	local Frame = Box.Frame
+	local BoxColor = ResolveVisualColor(BS.Color, IsTarget)
 
 	WriteOffset(Frame, "Position", Cache, "PX", "PY", MinX, MinY)
 	WriteOffset(Frame, "Size", Cache, "SX", "SY", MaxX - MinX, MaxY - MinY)
-	WriteProp(Frame, "BackgroundColor3", Cache, "BgColor", BS.Color)
+	WriteProp(Frame, "BackgroundColor3", Cache, "BgColor", BoxColor)
 	WriteProp(Frame, "BackgroundTransparency", Cache, "BgAlpha", BS.Filled and ToAlpha(BS.Transparency) or 1)
 	WriteProp(Frame, "Visible", Cache, "Visible", true)
 
 	if Box.Stroke then
 		WriteProp(Box.Stroke, "Enabled", Cache, "SEnabled", not BS.Filled)
-		WriteProp(Box.Stroke, "Color", Cache, "SColor", BS.Color)
+		WriteProp(Box.Stroke, "Color", Cache, "SColor", BoxColor)
 		WriteProp(Box.Stroke, "Thickness", Cache, "SThick", mathmax(BS.Thickness or 1, 1))
 		WriteProp(Box.Stroke, "Transparency", Cache, "SAlpha", ToAlpha(BS.Transparency))
 	end
@@ -1025,7 +1080,7 @@ local function HideHeadDot(HeadDot)
 	end
 end
 
-local function UpdateHeadDot(PlayerTable, Head)
+local function UpdateHeadDot(PlayerTable, Head, IsTarget)
 	local HeadDot = PlayerTable.HeadDot
 	if not HeadDot or not HeadDot.Frame then
 		return
@@ -1049,15 +1104,16 @@ local function UpdateHeadDot(PlayerTable, Head)
 	local Radius = mathmax(mathabs(Top.Y - Bottom.Y) / 2, 2)
 
 	local Frame = HeadDot.Frame
+	local DotColor = ResolveVisualColor(HDS.Color, IsTarget)
 	WriteOffset(Frame, "Position", Cache, "PX", "PY", Vector.X, Vector.Y)
 	WriteOffset(Frame, "Size", Cache, "SX", "SY", Radius * 2, Radius * 2)
-	WriteProp(Frame, "BackgroundColor3", Cache, "BgColor", HDS.Color)
+	WriteProp(Frame, "BackgroundColor3", Cache, "BgColor", DotColor)
 	WriteProp(Frame, "BackgroundTransparency", Cache, "BgAlpha", HDS.Filled and ToAlpha(HDS.Transparency) or 1)
 	WriteProp(Frame, "Visible", Cache, "Visible", true)
 
 	if HeadDot.Stroke then
 		WriteProp(HeadDot.Stroke, "Enabled", Cache, "SEnabled", true)
-		WriteProp(HeadDot.Stroke, "Color", Cache, "SColor", HDS.Color)
+		WriteProp(HeadDot.Stroke, "Color", Cache, "SColor", DotColor)
 		WriteProp(HeadDot.Stroke, "Thickness", Cache, "SThick", mathmax(HDS.Thickness or 1, 1))
 		WriteProp(HeadDot.Stroke, "Transparency", Cache, "SAlpha", HDS.Filled and 1 or ToAlpha(HDS.Transparency))
 	end
@@ -1085,7 +1141,7 @@ local function HideHealthBar(HealthBar)
 	end
 end
 
-local function UpdateHealthBar(PlayerTable, Humanoid, Head, HRP)
+local function UpdateHealthBar(PlayerTable, Humanoid, Head, HRP, IsTarget)
 	local HealthBar = PlayerTable.HealthBar
 	if not HealthBar.Main or not HealthBar.Outline then
 		return
@@ -1145,7 +1201,7 @@ local function UpdateHealthBar(PlayerTable, Humanoid, Head, HRP)
 	end
 
 	local Green = mathfloor(Fraction * 255)
-	WriteProp(Main, "BackgroundColor3", Cache, "MainColor", Color3fromRGB(255 - Green, Green, HBS.Blue or 50))
+	WriteProp(Main, "BackgroundColor3", Cache, "MainColor", ResolveVisualColor(Color3fromRGB(255 - Green, Green, HBS.Blue or 50), IsTarget))
 	WriteProp(Main, "BackgroundTransparency", Cache, "MainAlpha", ToAlpha(HBS.Transparency))
 	WriteProp(Main, "Visible", Cache, "MVisible", true)
 
@@ -1173,7 +1229,7 @@ local function SetHighlightParent(Highlight, Character)
 	Highlight.Parent = Character
 end
 
-local function UpdateChams(PlayerTable, Character)
+local function UpdateChams(PlayerTable, Character, IsTarget)
 	local CS = Environment.Visuals.ChamsSettings
 	local Chams = PlayerTable.Chams
 
@@ -1229,7 +1285,7 @@ local function UpdateChams(PlayerTable, Character)
 		Chams.Enabled = true
 	end
 
-	local Color = CS.Color
+	local Color = ResolveVisualColor(CS.Color, IsTarget)
 	if Chams.Color ~= Color then
 		Highlight.FillColor = Color
 		Highlight.OutlineColor = Color
@@ -1295,17 +1351,87 @@ local function UpdatePlayer(PlayerTable, Player)
 	end
 
 	if Settings.Enabled and Character and Humanoid and Head and HRP then
+		local IsTarget = FrameAimTarget ~= nil and FrameAimTarget == Player
 		ResetGeo()
-		pcall(UpdateESP, PlayerTable, Player, Character, Humanoid, Head, HRP)
-		pcall(UpdateTracer, PlayerTable, Head, HRP)
-		pcall(UpdateBox, PlayerTable, Head, HRP)
-		pcall(UpdateHeadDot, PlayerTable, Head)
-		pcall(UpdateHealthBar, PlayerTable, Humanoid, Head, HRP)
+		pcall(UpdateESP, PlayerTable, Player, Character, Humanoid, Head, HRP, IsTarget)
+		pcall(UpdateTracer, PlayerTable, Head, HRP, IsTarget)
+		pcall(UpdateBox, PlayerTable, Head, HRP, IsTarget)
+		pcall(UpdateHeadDot, PlayerTable, Head, IsTarget)
+		pcall(UpdateHealthBar, PlayerTable, Humanoid, Head, HRP, IsTarget)
 	else
 		HideAllWidgets(PlayerTable)
 	end
 
-	pcall(UpdateChams, PlayerTable, Character)
+	local IsTarget = FrameAimTarget ~= nil and FrameAimTarget == Player
+	pcall(UpdateChams, PlayerTable, Character, IsTarget)
+end
+
+--// Snaplines (линия к игроку, на которого наведён аимбот / Silent Aim)
+
+local function EnsureSnapLine(Parent)
+	if SnapLine then
+		if SnapLine.Parent then
+			return SnapLine
+		end
+		SnapLine = nil
+		SnapLineCache = { Visible = false }
+	end
+
+	if not Parent then
+		return nil
+	end
+
+	local Ok, Frame = pcall(NewLineFrame, Parent, "MaDjugaHook_Snapline")
+	if Ok and Frame then
+		Frame.ZIndex = 2
+		SnapLine = Frame
+		SnapLineCache = { Visible = false }
+		Environment.SnapLine.Frame = Frame
+	end
+
+	return SnapLine
+end
+
+local function UpdateSnapline()
+	local SS = Environment.Visuals.SnaplinesSettings
+	local Frame = SnapLine
+	local Target = FrameAimTarget
+
+	if not Frame or not Environment.Settings.Enabled or not SS or not SS.Enabled or not Target or not Target.Parent then
+		HideLine(Frame, SnapLineCache)
+		return
+	end
+
+	local Root = getgenv().MaDjugaHook
+	local Aimbot = Root and Root.Aimbot
+	local Part = Aimbot and Aimbot.LockedPart
+	if not Part or not Part.Parent or Aimbot.Locked ~= Target then
+		local Character = Target.Character
+		Part = Character and (Character:FindFirstChild("Head") or Character:FindFirstChild("HumanoidRootPart"))
+	end
+	if not Part then
+		HideLine(Frame, SnapLineCache)
+		return
+	end
+
+	local Vector, OnScreen = WorldToViewportPoint(Part.Position)
+	if not OnScreen or Vector.Z <= 0 then
+		HideLine(Frame, SnapLineCache)
+		return
+	end
+
+	local Viewport = GeoViewport()
+	local FromX, FromY
+	if SS.Type == 2 then
+		FromX, FromY = Viewport.X / 2, Viewport.Y / 2
+	elseif SS.Type == 3 then
+		local Mouse = GeoMouse()
+		FromX, FromY = Mouse.X, Mouse.Y
+	else
+		FromX, FromY = Viewport.X / 2, Viewport.Y
+	end
+
+	SetLine(Frame, FromX, FromY, Vector.X, Vector.Y, SS.Thickness, SS.Color, SS.Transparency, SnapLineCache)
 end
 
 --// Crosshair
@@ -1486,10 +1612,14 @@ end
 
 local function OnRender()
 	FrameCamera = GetCamera()
+	FrameAimTarget = GetAimTargetPlayer()
 
 	local Parent = EnsureGui()
 	if Parent and not Environment.Crosshair.Parts.LeftLine then
 		EnsureCrosshair(Parent)
+	end
+	if Parent then
+		EnsureSnapLine(Parent)
 	end
 
 	local PlayersList = Players:GetPlayers()
@@ -1515,6 +1645,8 @@ local function OnRender()
 		pcall(UpdateCrosshair)
 		CrosshairShown = CrosshairEnabled
 	end
+
+	pcall(UpdateSnapline)
 end
 
 local function Load()
@@ -1564,6 +1696,14 @@ local function Teardown()
 	CrosshairCaches = nil
 	CrosshairShown = false
 	FrameCamera = nil
+	FrameAimTarget = nil
+
+	if SnapLine then
+		DestroyWidget(SnapLine)
+		SnapLine = nil
+	end
+	SnapLineCache = { Visible = false }
+	Environment.SnapLine.Frame = nil
 
 	if Gui then
 		pcall(function()
@@ -1651,6 +1791,19 @@ function Environment.Functions:ResetSettings()
 			OutlineColor = Color3fromRGB(0, 0, 0),
 			Blue = 50,
 			Type = 3 -- 1 - Top; 2 - Bottom; 3 - Left; 4 - Right
+		},
+
+		AimTargetSettings = {
+			Enabled = true,
+			Color = Color3fromRGB(255, 80, 80)
+		},
+
+		SnaplinesSettings = {
+			Enabled = true,
+			Type = 1, -- 1 - Bottom; 2 - Center; 3 - Mouse
+			Transparency = 0.7,
+			Thickness = 1,
+			Color = Color3fromRGB(255, 255, 255)
 		}
 	}
 
