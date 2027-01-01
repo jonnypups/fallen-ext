@@ -61,6 +61,10 @@ local function CreateDefaultSettings()
 		Sensitivity = 0, -- Время плавной доводки прицела (сек), 0 = мгновенно
 		ThirdPerson = false, -- mousemoverel вместо CFrame (для третьего лица)
 		ThirdPersonSensitivity = 3,
+		MouseAim = false, -- вести прицел мышкой (mousemoverel), не трогая CFrame камеры
+		SilentAim = false, -- сайлент-аим: камера не двигается, выстрел уходит в цель через хук ремоутов
+		Prediction = false, -- упреждение по скорости цели
+		PredictionSpeed = 500, -- скорость снаряда/пули (studs/s) для упреждения
 		TriggerKey = DefaultTriggerKey(),
 		Toggle = false,
 		LockPart = "Head"
@@ -97,6 +101,8 @@ local PersistentConnections = {}
 local Running = false -- Триггер зажат / включён toggle
 local Typing = false -- Фокус в TextBox (не аимить во время ввода)
 local SavedSensitivity = nil -- Сохранённая MouseDeltaSensitivity на время лока
+local SilentHookOriginal = nil -- Оригинальный __namecall до хука Silent Aim
+local SilentHookInstalled = false
 
 --// Helpers
 
@@ -139,7 +145,104 @@ end
 
 local function CancelLock()
 	Environment.Locked = nil
+	Environment.LockedPart = nil
+	Environment.SilentPoint = nil
+	Environment.SilentPart = nil
 	RestoreSensitivity()
+end
+
+--// Silent Aim hook
+
+local function InstallSilentHook()
+	if SilentHookInstalled then
+		return true
+	end
+
+	if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then
+		return false
+	end
+
+	local Hook = function(Self, ...)
+		local Method = getnamecallmethod()
+		local Point = Environment.SilentPoint
+		local Original = SilentHookOriginal
+
+		if Point and Original and (Method == "FireServer" or Method == "InvokeServer" or Method == "Fire") then
+			local IsCaller = false
+			if type(checkcaller) == "function" then
+				local OkCaller, Result = pcall(checkcaller)
+				IsCaller = OkCaller and Result == true
+			end
+
+			if not IsCaller then
+				local Camera = GetCamera()
+				if Camera then
+					local Saved = Camera.CFrame
+					local Origin = Saved.Position
+					local OkLook, Desired = pcall(CFramenew, Origin, Point)
+
+					if OkLook and Desired then
+						Camera.CFrame = Desired
+					end
+
+					local Results = table.pack(pcall(Original, Self, ...))
+					Camera.CFrame = Saved
+
+					if Results[1] then
+						return table.unpack(Results, 2, Results.n)
+					end
+					return nil
+				end
+			end
+		end
+
+		if Original then
+			return Original(Self, ...)
+		end
+	end
+
+	if type(newcclosure) == "function" then
+		local OkWrap, Wrapped = pcall(newcclosure, Hook)
+		if OkWrap and Wrapped then
+			Hook = Wrapped
+		end
+	end
+
+	local Ok, Original = pcall(function()
+		return hookmetamethod(game, "__namecall", Hook)
+	end)
+
+	if Ok and Original then
+		SilentHookOriginal = Original
+		SilentHookInstalled = true
+		return true
+	end
+
+	return false
+end
+
+local function UninstallSilentHook()
+	if not SilentHookInstalled then
+		return
+	end
+
+	local Original = SilentHookOriginal
+	SilentHookInstalled = false
+	SilentHookOriginal = nil
+
+	if not Original then
+		return
+	end
+
+	local Ok = pcall(function()
+		if type(hookmetamethod) == "function" then
+			hookmetamethod(game, "__namecall", Original)
+		end
+	end)
+
+	if not Ok and type(restorefunction) == "function" then
+		pcall(restorefunction, Original)
+	end
 end
 
 --// Target checks
@@ -196,13 +299,13 @@ local function IsTargetValid(Player)
 	return true, Part
 end
 
-local function ProjectToScreen(Part)
+local function ProjectToScreenPoint(Position)
 	local Camera = GetCamera()
 	if not Camera then
 		return nil
 	end
 
-	local Point, OnScreen = Camera:WorldToViewportPoint(Part.Position)
+	local Point, OnScreen = Camera:WorldToViewportPoint(Position)
 	if not OnScreen or Point.Z <= 0 then
 		return nil
 	end
@@ -228,6 +331,35 @@ local function GetAimPosition()
 	return UserInputService:GetMouseLocation()
 end
 
+-- Позиция цели с упреждением (по скорости части и скорости снаряда)
+local function PredictPosition(Part)
+	local Position = Part.Position
+	local Settings = Environment.Settings
+
+	if not Settings.Prediction then
+		return Position
+	end
+
+	local Speed = Settings.PredictionSpeed
+	if not Speed or Speed <= 0 then
+		return Position
+	end
+
+	local Velocity = Part.AssemblyLinearVelocity or Part.Velocity
+	if not Velocity then
+		return Position
+	end
+
+	local Camera = GetCamera()
+	if not Camera then
+		return Position
+	end
+
+	local Distance = (Position - Camera.CFrame.Position).Magnitude
+	local TravelTime = Distance / Speed
+	return Position + Velocity * TravelTime
+end
+
 local function FindClosestTarget(MousePosition)
 	local Radius = GetFOVRadius()
 	local BestPlayer, BestPart, BestDistance = nil, nil, math.huge
@@ -236,7 +368,7 @@ local function FindClosestTarget(MousePosition)
 		if Player ~= LocalPlayer then
 			local Valid, Part = IsTargetValid(Player)
 			if Valid and Part then
-				local ScreenPosition = ProjectToScreen(Part)
+				local ScreenPosition = ProjectToScreenPoint(PredictPosition(Part))
 				if ScreenPosition then
 					local Distance = (MousePosition - ScreenPosition).Magnitude
 					if Distance <= Radius and Distance < BestDistance then
@@ -254,6 +386,38 @@ end
 
 local function ApplyAim(Camera, Part, DeltaTime)
 	local Settings = Environment.Settings
+	local AimPosition = PredictPosition(Part)
+
+	-- Mouse Aim: двигаем мышь (mousemoverel) к цели на экране.
+	-- Камера остаётся под управлением Roblox, чувствительность не замораживается.
+	if Settings.MouseAim then
+		RestoreSensitivity()
+
+		if not mousemoverel then
+			return
+		end
+
+		local ScreenPosition = ProjectToScreenPoint(AimPosition)
+		if not ScreenPosition then
+			return
+		end
+
+		local MousePosition = GetAimPosition()
+		local DeltaX, DeltaY = ScreenPosition.X - MousePosition.X, ScreenPosition.Y - MousePosition.Y
+
+		if math.abs(DeltaX) < 0.5 and math.abs(DeltaY) < 0.5 then
+			return
+		end
+
+		local Smooth = Settings.Sensitivity
+		local Factor = 1
+		if Smooth and Smooth > 0 then
+			Factor = math.clamp(DeltaTime / Smooth, 0, 1)
+		end
+
+		mousemoverel(DeltaX * Factor, DeltaY * Factor)
+		return
+	end
 
 	if Settings.ThirdPerson then
 		RestoreSensitivity()
@@ -262,7 +426,7 @@ local function ApplyAim(Camera, Part, DeltaTime)
 			return
 		end
 
-		local ScreenPosition = ProjectToScreen(Part)
+		local ScreenPosition = ProjectToScreenPoint(AimPosition)
 		if not ScreenPosition then
 			return
 		end
@@ -277,11 +441,11 @@ local function ApplyAim(Camera, Part, DeltaTime)
 	SaveAndFreezeSensitivity()
 
 	local CameraPosition = Camera.CFrame.Position
-	if (Part.Position - CameraPosition).Magnitude < 1e-3 then
+	if (AimPosition - CameraPosition).Magnitude < 1e-3 then
 		return
 	end
 
-	local DesiredCFrame = CFramenew(CameraPosition, Part.Position)
+	local DesiredCFrame = CFramenew(CameraPosition, AimPosition)
 	local Sensitivity = Settings.Sensitivity
 
 	if Sensitivity and Sensitivity > 0 then
@@ -341,7 +505,19 @@ local function OnRenderStepped(DeltaTime)
 
 	if Target and Part then
 		Environment.Locked = Target
-		ApplyAim(Camera, Part, DeltaTime)
+		Environment.LockedPart = Part
+
+		if Environment.Settings.SilentAim then
+			-- Silent Aim: камеру и мышь не трогаем, только запоминаем точку,
+			-- в которую хук __namecall подменит направление выстрела.
+			RestoreSensitivity()
+			Environment.SilentPoint = PredictPosition(Part)
+			Environment.SilentPart = Part
+		else
+			Environment.SilentPoint = nil
+			Environment.SilentPart = nil
+			ApplyAim(Camera, Part, DeltaTime)
+		end
 	else
 		CancelLock()
 	end
@@ -463,6 +639,8 @@ local function Load()
 
 	ServiceConnections.InputBegan = UserInputService.InputBegan:Connect(OnInputBegan)
 	ServiceConnections.InputEnded = UserInputService.InputEnded:Connect(OnInputEnded)
+
+	InstallSilentHook()
 end
 
 --// Functions
@@ -475,6 +653,7 @@ function Environment.Functions:Exit()
 
 	DisconnectAll(ServiceConnections)
 	DisconnectAll(PersistentConnections)
+	UninstallSilentHook()
 
 	pcall(function()
 		Environment.FOVCircle:Remove()
