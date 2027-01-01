@@ -4959,6 +4959,7 @@ local flightRoot, attachment, velocity, target, phase, cruiseY, arrivalAt
 local progressAt, progressPosition
 local exited = false
 local fruitStatus, auraStatus = "Выключено", "Выключено"
+local auraDiagnostics = { Requests = 0, Expanded = 0, Added = 0, Original = 0, LastAt = nil }
 local lastLabels = 0
 local function number(value, fallback, low, high)
     if type(value) ~= "number" or value ~= value or math.abs(value) == math.huge then return fallback end
@@ -5198,9 +5199,9 @@ function Functions:SetAura(enabled)
     auraStatus = enabled and "Ожидание обычного удара мечом / ближним боем" or "Выключено"
     return true
 end
-function Functions:GetTargets(origin)
+function Functions:GetTargets(origin, diagnosticRadius)
     local result, seen = {}, {}
-    local radius = number(State.Settings.AuraRadius, 20, 1, 100)
+    local radius = diagnosticRadius or number(State.Settings.AuraRadius, 20, 1, 100)
     local function add(model)
         if not model or seen[model] or model == Player.Character then return end
         seen[model] = true
@@ -5239,6 +5240,7 @@ function Functions:ExpandHit(remote, method, args)
     local modern = remote == current and current and current:IsA("RemoteEvent")
     local old = remote == legacy and legacy and legacy:IsA("RemoteEvent") and args[1] == "hit"
     if not modern and not old then return nil end
+    auraDiagnostics.Requests = auraDiagnostics.Requests + 1
     if type(args[2]) ~= "table" or #args[2] > 64 then return nil end
     if modern and (typeof(args[1]) ~= "Instance" or not args[1]:IsA("BasePart")) then return nil end
     local hits, seen = {}, {}
@@ -5257,18 +5259,38 @@ function Functions:ExpandHit(remote, method, args)
         seen[model] = true
         hits[#hits + 1] = hit
     end
+    local originalCount, added = #hits + (modern and 1 or 0), 0
     for _, item in ipairs(self:GetTargets(part.Position)) do
         if not seen[item.Model] and #hits < 64 then
             seen[item.Model] = true
             hits[#hits + 1] = modern and { item.Model, item.Part } or item.Part
+            added = added + 1
         end
     end
     local result = table.pack(table.unpack(args, 1, args.n))
     result[2] = hits
-    auraStatus = "Целей в списке удара: " .. (#hits + (modern and 1 or 0))
+    auraDiagnostics.Expanded = auraDiagnostics.Expanded + 1
+    auraDiagnostics.Original, auraDiagnostics.Added, auraDiagnostics.LastAt = originalCount, added, os.clock()
+    auraStatus = "В исходном списке: " .. originalCount .. "; добавлено: " .. added .. " (урон не подтверждён)"
     return result
 end
 function Functions:GetStatus() return fruitStatus .. "\nKillaura: " .. auraStatus end
+function Functions:GetAuraStatus()
+    local part = alive(Player.Character)
+    local tool = Player.Character and Player.Character:FindFirstChildOfClass("Tool")
+    local radius = number(State.Settings.AuraRadius, 20, 1, 100)
+    local targets = part and self:GetTargets(part.Position, 1000000) or {}
+    local inRange = 0
+    for _, item in ipairs(targets) do if item.Distance <= radius then inRange = inRange + 1 end end
+    local nearest = targets[1] and tostring(math.floor(targets[1].Distance)) .. " studs" or "нет"
+    local age = auraDiagnostics.LastAt and tostring(math.floor(os.clock() - auraDiagnostics.LastAt)) .. " сек назад" or "не было"
+    return "Оружие: " .. (tool and tool.Name or "не экипировано")
+        .. "\nРадиус: " .. radius .. "; целей в нём: " .. inRange
+        .. "\nБлижайшая: " .. nearest
+        .. "\nЗапросов: " .. auraDiagnostics.Requests .. "; распознано: " .. auraDiagnostics.Expanded
+        .. "\nПоследний: " .. age .. "; исходных: " .. auraDiagnostics.Original .. "; добавлено: " .. auraDiagnostics.Added
+        .. "\nУрон сервером не подтверждён"
+end
 function Functions:GetSavedSettings()
     return { FlightSpeed = number(State.Settings.FlightSpeed, 60, 10, 250),
         AuraRadius = number(State.Settings.AuraRadius, 20, 1, 100),
@@ -5286,6 +5308,7 @@ end
 function Functions:ResetSettings()
     stopTracking()
     State.Settings = defaults()
+    auraDiagnostics = { Requests = 0, Expanded = 0, Added = 0, Original = 0, LastAt = nil }
     fruitStatus, auraStatus = "Выключено", "Выключено"
     if State.SyncUI then pcall(State.SyncUI) end
 end
@@ -5803,6 +5826,10 @@ if IsBloxFruits and BloxFruits then
     widgets.AuraRadius.Default = 20
     toggle(auraSection, "AffectNPCs", "NPC", nil, true)
     toggle(auraSection, "AffectPlayers", "Игроки", nil, true)
+    auraSection:AddButton({ Name = "Диагностика Killaura", Callback = function()
+        notify(functions:GetAuraStatus())
+    end })
+    auraSection:AddLabel({ Name = "Радиус выбирает цели; урон проверяет сервер" })
     auraSection:AddLabel({ Name = "Для мечей и ближнего боя; без автоатаки" })
     auraSection:AddLabel({ Name = "Урон и ограничения PvP проверяет сервер" })
     BloxFruits.SyncUI = function()

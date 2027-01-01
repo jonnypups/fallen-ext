@@ -171,9 +171,17 @@ args=table.pack(npcAPart,{{npcB,npcBPart}},opaque,nil,"tail")
 local expanded=f:ExpandHit(modern,"FireServer",args)
 assert(expanded and expanded.n==5 and expanded[3]==opaque and expanded[4]==nil and expanded[5]=="tail")
 assert(#args[2]==1 and #expanded[2]==2 and expanded[2][2][1]==other.Character)
+local diagnostic=f:GetAuraStatus()
+assert(diagnostic:find("Combat")==nil and diagnostic:find("Katana") and diagnostic:find("20"))
+assert(diagnostic:find("исходных: 2") and diagnostic:find("добавлено: 1"))
+state.Settings.AuraRadius=1
+local outside=f:ExpandHit(modern,"FireServer",table.pack(npcAPart,{}))
+assert(#outside[2]==0 and f:GetAuraStatus():find("целей в нём: 0") and f:GetAuraStatus():find("добавлено: 0"))
+state.Settings.AuraRadius=20
 assert(f:ExpandHit(new("RemoteEvent","RE/RegisterHit"),"FireServer",args)==nil)
 assert(f:ExpandHit(modern,"InvokeServer",args)==nil)
 assert(f:ExpandHit(modern,"FireServer",table.pack(npcAPart,{"unsupported"}))==nil)
+assert(f:GetAuraStatus():find("Запросов: 3; распознано: 2"))
 local old=f:ExpandHit(legacy,"FireServer",table.pack("hit",{npcAPart},3,"unchanged"))
 assert(old and #old[2]==3 and old[3]==3 and old[4]=="unchanged")
 weapon.ToolTip="Gun"; assert(f:ExpandHit(modern,"FireServer",args)==nil); weapon.ToolTip="Sword"
